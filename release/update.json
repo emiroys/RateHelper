@@ -1,14 +1,14 @@
 {
-  "latest": "5.1.0",
-  "build": 10,
-  "apk_url": "https://github.com/emiroys/ratehelper/releases/download/v5.1.0/app-arm64-v8a-release.apk",
+  "latest": "5.1.1",
+  "build": 11,
+  "apk_url": "https://github.com/emiroys/ratehelper/releases/download/v5.1.1/app-arm64-v8a-release.apk",
   "mandatory": false,
-  "notes_tr": "ORLEN yakıt merkezi (30 istasyon, PB95/LPG, fiyat bildirimi, navigasyon ve yakıt fişleri); bildirim paneli kontrolleri ve yalnızca-panel modu; yerel yedekleme ve geri yükleme; beş adımlı kurulum sihirbazı; hata bildirimi (isteğe bağlı ekran görüntüsü/tanılama); tek seferlik fiyat anketi. Uygulama ücretsizdir; abonelik veya ödeme yoktur.",
-  "notes_pl": "Centrum paliw ORLEN (30 stacji, PB95/LPG, zgłaszanie cen, nawigacja i paragony); sterowanie z powiadomień i tryb tylko-powiadomienia; lokalna kopia zapasowa i przywracanie; pięcioetapowy kreator konfiguracji; zgłaszanie błędów (opcjonalny zrzut ekranu/diagnostyka); jednorazowa ankieta cenowa. Aplikacja jest darmowa — bez subskrypcji i płatności.",
-  "notes_en": "ORLEN fuel hub (30 stations, PB95/LPG, price submissions, navigation and fuel receipts); notification-shade controls and shade-only mode; local backup & restore; five-step setup wizard; bug reporting (optional screenshot/diagnostics); one-time pricing survey. The app is free — no subscription or payment.",
+  "notes_tr": "Kararlılık ve veri güvenliği güncellemesi: baloncuk/ana ekran dosya kilidi ve Pazartesi 04:00 otomatik hafta geçişi; dokunuş kaybetmeyen delta tabanlı Geri Al; güçlendirilmiş yedek geri yükleme ve kurtarma; kuruş hassasiyetinde kazanç yuvarlama ve bozuk kayıt karantinası; Android 8/9 uyumluluk ve arka plan I/O hızlandırmaları; cihaz ABI'sine uygun güncelleme seçimi.",
+  "notes_pl": "Aktualizacja stabilności i bezpieczeństwa danych: blokada plików między dymkiem a ekranem głównym oraz automatyczne przejście tygodnia w poniedziałek o 04:00; cofanie oparte na delcie bez utraty stuknięć; wzmocnione przywracanie i odzyskiwanie kopii zapasowych; zaokrąglanie zarobków co do grosza i kwarantanna uszkodzonych wpisów; poprawki Androida 8/9 i operacji I/O w tle; wybór APK zgodnego z ABI urządzenia.",
+  "notes_en": "Stability and data-safety update: cross-isolate file locking and automatic Monday 04:00 week rollover for the pill and home screen; delta-based Undo that preserves pill taps; hardened backup restore and rollback recovery; grosz-accurate earnings rounding and corrupt-row quarantine; Android 8/9 compatibility and background I/O improvements; per-ABI update selection.",
   "_local_pending": {
-    "apk_url": "PROPOSED — verify HTTP 200 after the v5.1.0 GitHub Release is published",
+    "apk_url": "PROPOSED — verify HTTP 200 after the v5.1.1 GitHub Release is published",
     "apk_sha256": "NOT SET — optional; add the lowercase SHA-256 of the signed APK only after the maintainer builds and verifies it",
-    "gist": "LOCAL ONLY — do not paste this file into the live Gist until the v5.1.0 APK is published and its URL is verified"
+    "gist": "LOCAL ONLY — do not paste this file into the live Gist until the v5.1.1 APK is published and its URL is verified"
   }
 }

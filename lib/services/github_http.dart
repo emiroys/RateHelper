@@ -12,7 +12,16 @@ class GithubHttp {
 
   static final List<Uri> requests = <Uri>[];
 
-  static void note(Uri uri) => requests.add(uri);
+  /// Only the newest entries are kept: the log exists for tests, and in a
+  /// long-running process an unbounded list is a slow leak.
+  static const int _maxRecorded = 64;
+
+  static void note(Uri uri) {
+    requests.add(uri);
+    if (requests.length > _maxRecorded) {
+      requests.removeRange(0, requests.length - _maxRecorded);
+    }
+  }
 
   static HttpClient open() => newClient();
 

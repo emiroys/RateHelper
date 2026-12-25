@@ -17,12 +17,22 @@ const double SETTLEMENT_FEE_RATE = 0.043125;
 const double FUEL_PARTNER_DISCOUNT = 0.10;
 
 
-/// Rounds a PLN amount to 2 decimal places (whole cents). Applied at every
-/// intermediate monetary step so chained double math (VAT + commission + fuel
-/// discount) never compounds floating-point drift into the displayed totals.
-/// Non-finite input is passed through untouched for the caller to handle.
-double round2(double value) =>
-    value.isFinite ? (value * 100).roundToDouble() / 100 : value;
+/// Rounds a PLN amount to 2 decimal places (whole grosz), half away from
+/// zero. Applied at every intermediate monetary step so chained double math
+/// (VAT + commission + fuel discount) never compounds floating-point drift
+/// into the displayed totals. Non-finite input is passed through untouched.
+///
+/// The nudge matters: a true tie such as 24,00 × 4,3125% = 1,035 or
+/// 4,35 × 0,9 = 3,915 lands a hair *below* the half in binary
+/// (103.49999…), and plain `roundToDouble` then lost a grosz on about one
+/// pump amount in two hundred. 1e-7 grosz is far below anything the app
+/// stores, and far above the rounding error of amounts up to the
+/// 1 000 000 PLN cap.
+double round2(double value) {
+  if (!value.isFinite) return value;
+  final grosz = value * 100;
+  return (grosz + (grosz >= 0 ? 1e-7 : -1e-7)).roundToDouble() / 100;
+}
 
 /// Real fuel cost after the partner discount on [fuelPumpPaid].
 double computeFuelAfterDiscount(double fuelPumpPaid) =>
@@ -430,9 +440,18 @@ class FuelReceipt {
         'amountPaid': amountPaid,
       };
 
-  factory FuelReceipt.fromJson(Map<String, dynamic> json) => FuelReceipt(
+  /// [fallbackTimestamp] (the week's start) stands in for an unreadable
+  /// timestamp. Falling back to "now" used to move an old receipt into the
+  /// current day.
+  factory FuelReceipt.fromJson(
+    Map<String, dynamic> json, {
+    DateTime? fallbackTimestamp,
+  }) =>
+      FuelReceipt(
         id: json['id']?.toString(),
-        timestamp: DateTime.tryParse(json['timestamp']?.toString() ?? '') ?? DateTime.now(),
+        timestamp: DateTime.tryParse(json['timestamp']?.toString() ?? '') ??
+            fallbackTimestamp ??
+            DateTime.now(),
         amountPaid: parseStoredAmount(json['amountPaid']),
       );
 }
@@ -722,7 +741,12 @@ class WeekEarning {
       final list = json['fuelReceipts'] as List<dynamic>;
       receipts = list
           .whereType<Map>()
-          .map((e) => FuelReceipt.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) => FuelReceipt.fromJson(
+              Map<String, dynamic>.from(e),
+              fallbackTimestamp: start,
+            ),
+          )
           .toList();
     } else {
       final legacyPump = _fuelPumpPaidFromJson(json);
@@ -840,6 +864,54 @@ const String kLifetimeTripsKey = 'lifetime_trips_total';
 /// Once set to `true`, the backfill from existing history is never re-run.
 const String kLifetimeTripsBackfilledKey = 'lifetime_trips_backfilled';
 
+/// SharedPreferences key (JSON object) recording how many personal trips of
+/// each week (keyed by [lifetimeWeekKey]) the odometer already counted.
+///
+/// Without it only positive edits were added: changing a week 100 → 50 → 100
+/// counted 150, and deleting then re-adding a week counted it twice.
+const String kLifetimeTripsCountedKey = 'lifetime_trips_counted';
+
+/// Most weeks remembered in [kLifetimeTripsCountedKey] (10 years).
+const int kMaxLifetimeCountedWeeks = 520;
+
+/// `yyyy-mm-dd` of the week's Monday.
+String lifetimeWeekKey(DateTime weekStart) =>
+    '${weekStart.year.toString().padLeft(4, '0')}-'
+    '${weekStart.month.toString().padLeft(2, '0')}-'
+    '${weekStart.day.toString().padLeft(2, '0')}';
+
+Map<String, int> decodeLifetimeCounted(String? raw) {
+  if (raw == null || raw.isEmpty) return <String, int>{};
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return <String, int>{};
+    return {
+      for (final e in decoded.entries)
+        if (e.value is num) e.key.toString(): (e.value as num).toInt(),
+    };
+  } catch (_) {
+    return <String, int>{};
+  }
+}
+
+String encodeLifetimeCounted(Map<String, int> counted) {
+  var keys = counted.keys.toList()..sort();
+  if (keys.length > kMaxLifetimeCountedWeeks) {
+    keys = keys.sublist(keys.length - kMaxLifetimeCountedWeeks);
+  }
+  return jsonEncode({for (final k in keys) k: counted[k]});
+}
+
+/// How much the odometer moves when [week] is saved with [trips] personal
+/// trips, given what [counted] already holds for it. Negative when an edit
+/// lowered the week. [counted] is updated in place.
+int lifetimeTripsDelta(Map<String, int> counted, DateTime week, int trips) {
+  final key = lifetimeWeekKey(week);
+  final before = counted[key] ?? 0;
+  counted[key] = trips;
+  return trips - before;
+}
+
 /// Monday (00:00, date-only) of the week identified by [offset] relative to
 /// [now]. `0` == current week, `-1` == last week, `1` == next week.
 DateTime weekStartForOffset(int offset, {DateTime? now}) {
@@ -901,11 +973,23 @@ List<WeekEarning> decodeEarnings(String? raw, {void Function(String raw)? onCorr
     final decoded = jsonDecode(raw);
     if (decoded is! List) return [];
     final result = <WeekEarning>[];
+    var dropped = 0;
     for (final item in decoded) {
-      if (item is Map) {
-        final entry = WeekEarning.fromJson(Map<String, dynamic>.from(item));
-        if (entry != null) result.add(entry);
+      final entry = item is Map
+          ? WeekEarning.fromJson(Map<String, dynamic>.from(item))
+          : null;
+      if (entry != null) {
+        result.add(entry);
+      } else {
+        dropped++;
       }
+    }
+    if (dropped > 0) {
+      // The next save writes back only what decoded, so a week with an
+      // unreadable date would vanish for good. Keep the whole original.
+      loge('earnings decode dropped $dropped unreadable week(s)',
+          name: 'earnings');
+      onCorrupt?.call(raw);
     }
     return result;
   } catch (e, s) {

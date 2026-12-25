@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../log.dart';
+import '../services/worker_http.dart';
 import 'fuel_prices.dart';
 import 'orlen_stations.dart';
 
@@ -89,7 +90,7 @@ class HttpFuelPriceApi implements FuelPriceApi {
       final request = await client
           .getUrl(_endpoint('prices'))
           .timeout(_timeout);
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      WorkerHttp.tag(request);
       final response = await request.close().timeout(_timeout);
       final body = await _readBody(response);
       if (response.statusCode != HttpStatus.ok) {
@@ -109,7 +110,7 @@ class HttpFuelPriceApi implements FuelPriceApi {
           .postUrl(_endpoint('submissions'))
           .timeout(_timeout);
       request.headers.contentType = ContentType.json;
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      WorkerHttp.tag(request);
       request.write(jsonEncode(submission.toJson()));
       final response = await request.close().timeout(_timeout);
       await _readBody(response);

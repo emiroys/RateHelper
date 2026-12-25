@@ -1,4 +1,5 @@
 import '../l10n.dart';
+import '../warsaw_time.dart';
 
 class EventModel {
   final String title;
@@ -17,7 +18,20 @@ class EventModel {
     return EventModel(
       title: json['title']?.toString() ?? S.unknownEvent,
       venue: json['venue']?.toString() ?? S.unknownVenue,
-      date: DateTime.tryParse(json['date']?.toString() ?? '') ?? DateTime.now(),
+      date: parseWarsawDateTime(json['date']?.toString() ?? '') ?? DateTime.now(),
+      surgeLevel: json['surgeLevel']?.toString() ?? 'Low',
+    );
+  }
+
+  /// Like [EventModel.fromJson], but null when the date is missing or bad
+  /// instead of silently re-dating the event to now.
+  static EventModel? tryFromJson(Map<String, dynamic> json) {
+    final date = parseWarsawDateTime(json['date']?.toString() ?? '');
+    if (date == null) return null;
+    return EventModel(
+      title: json['title']?.toString() ?? S.unknownEvent,
+      venue: json['venue']?.toString() ?? S.unknownVenue,
+      date: date,
       surgeLevel: json['surgeLevel']?.toString() ?? 'Low',
     );
   }
@@ -25,7 +39,9 @@ class EventModel {
   Map<String, dynamic> toJson() => {
     'title': title,
     'venue': venue,
-    'date': date.toIso8601String(),
+    // UTC with a `Z`: an offset-less timestamp would be read back as Warsaw
+    // wall time, which is wrong for a phone set to any other zone.
+    'date': date.toUtc().toIso8601String(),
     'surgeLevel': surgeLevel,
   };
 

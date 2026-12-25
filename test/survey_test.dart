@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,8 @@ import 'package:rate_helper/survey_store.dart';
 import 'package:rate_helper/tap_history_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest_10y.dart' as tz;
+
+class _RealHttp extends HttpOverrides {}
 
 class _FakeSurveyApi implements SurveyApi {
   _FakeSurveyApi(this.outcomes);
@@ -377,6 +380,30 @@ void main() {
       });
       final prefs = await SharedPreferences.getInstance();
       expect(SurveyStore.shouldShowSurvey(prefs), isFalse);
+    });
+
+    test('HttpSurveyApi treats 200 duplicate JSON body as duplicate', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      String? clientHeader;
+      server.listen((req) async {
+        clientHeader = req.headers.value('x-ratehelper-client');
+        req.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({'status': 'duplicate'}));
+        await req.response.close();
+      });
+
+      final api = HttpSurveyApi(
+        Uri.parse('http://127.0.0.1:${server.port}'),
+      );
+      final outcome = await HttpOverrides.runWithHttpOverrides(
+        () => api.submit({'schemaVersion': 1}),
+        _RealHttp(),
+      );
+      expect(outcome, SurveySubmitOutcome.duplicate);
+      expect(clientHeader, 'app');
     });
   });
 }

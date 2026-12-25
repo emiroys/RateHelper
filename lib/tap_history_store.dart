@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -8,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'log.dart';
+import 'services/file_lock.dart';
 
 /// Append-only NDJSON log of overlay taps.
 ///
@@ -117,16 +119,21 @@ class TapHistoryStore {
       _entryCount = _lastRead.length;
       return;
     }
-    await file.parent.create(recursive: true);
-    await file.writeAsString(
-      '${jsonEncode(entry)}\n',
-      mode: FileMode.append,
-      flush: false,
-    );
+    // Locked against the other isolate: an append landing while it compacts
+    // (read all, rewrite, rename) used to be overwritten by that rename.
+    await withFileLock(file, () async {
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        '${jsonEncode(entry)}\n',
+        mode: FileMode.append,
+        flush: false,
+      );
 
-    final known = _entryCount;
-    _entryCount = known != null ? known + 1 : (await _parseFile(file)).length;
-    await _compactIfNeeded(file);
+      final known = _entryCount;
+      _entryCount =
+          known != null ? known + 1 : (await _parseFile(file)).length;
+      await _compactIfNeeded(file);
+    });
   }
 
   Future<List<Map<String, dynamic>>> readAll() {
@@ -170,22 +177,28 @@ class TapHistoryStore {
         _entryCount = trimmed.length;
         return;
       }
-      await file.parent.create(recursive: true);
-      await _writeAll(file, trimmed, flush: true);
-      _lastRead = trimmed;
-      final onDisk = await _parseFile(file);
-      if (onDisk.length != trimmed.length) {
-        throw const FileSystemException('Tap history write verification failed');
-      }
+      await withFileLock(file, () async {
+        await file.parent.create(recursive: true);
+        await _writeAll(file, trimmed, flush: true);
+        _lastRead = trimmed;
+        final onDisk = await _parseFile(file);
+        if (onDisk.length != trimmed.length) {
+          throw const FileSystemException(
+            'Tap history write verification failed',
+          );
+        }
+      });
     });
   }
 
   Future<void> _clearNow() async {
     final file = await _resolve();
     if (file != null) {
-      try {
-        if (await file.exists()) await file.writeAsString('');
-      } catch (_) {}
+      await withFileLock(file, () async {
+        try {
+          if (await file.exists()) await file.writeAsString('');
+        } catch (_) {}
+      });
     }
     _entryCount = 0;
     _lastRead = const [];
@@ -221,17 +234,19 @@ class TapHistoryStore {
             : merged;
         _entryCount = _lastRead.length;
       } else {
-        await file.parent.create(recursive: true);
-        final existing = await _parseFile(file);
-        final merged = <Map<String, dynamic>>[
-          ...existing,
-          for (final e in list)
-            if (e is Map) Map<String, dynamic>.from(e),
-        ];
-        final keep = merged.length > maxEntries
-            ? merged.sublist(merged.length - maxEntries)
-            : merged;
-        await _writeAll(file, keep);
+        await withFileLock(file, () async {
+          await file.parent.create(recursive: true);
+          final existing = await _parseFile(file);
+          final merged = <Map<String, dynamic>>[
+            ...existing,
+            for (final e in list)
+              if (e is Map) Map<String, dynamic>.from(e),
+          ];
+          final keep = merged.length > maxEntries
+              ? merged.sublist(merged.length - maxEntries)
+              : merged;
+          await _writeAll(file, keep);
+        });
       }
     }
 
@@ -266,6 +281,11 @@ class TapHistoryStore {
     await _writeAll(file, entries.sublist(entries.length - maxEntries));
   }
 
+  /// Per-isolate tag for temp names, as in [ShiftCounterStore]: with a shared
+  /// `.N.tmp` name one isolate's rename could publish or delete the other's
+  /// half-written file.
+  static final String _tmpTag =
+      Random().nextInt(1 << 32).toRadixString(16).padLeft(8, '0');
   static int _tmpSeq = 0;
 
   Future<void> _writeAll(
@@ -278,7 +298,7 @@ class TapHistoryStore {
       buf.writeln(jsonEncode(e));
     }
     final content = buf.toString();
-    final tmp = File('${file.path}.${_tmpSeq++}.tmp');
+    final tmp = File('${file.path}.$_tmpTag.${_tmpSeq++}.tmp');
     await tmp.writeAsString(content, flush: flush);
     try {
       await tmp.rename(file.path);

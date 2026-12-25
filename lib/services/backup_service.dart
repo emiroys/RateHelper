@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/data/latest_10y.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../earnings_models.dart';
@@ -204,6 +206,13 @@ abstract final class BackupService {
     _keyOnboardingComplete,
   };
 
+  /// Exported and accepted for compatibility, but never applied on restore.
+  static const Set<String> _consentKeys = {
+    GithubAccess.autoUpdateKey,
+    GithubAccess.autoEventsKey,
+    GithubAccess.promptAnsweredKey,
+  };
+
   static const Set<String> _settingsAllKeys = {
     _keyLang,
     _keyTripGoal,
@@ -219,6 +228,7 @@ abstract final class BackupService {
     kEarningsHistoryKey,
     kLifetimeTripsKey,
     kLifetimeTripsBackfilledKey,
+    kLifetimeTripsCountedKey,
     kDriverNameKey,
     DriverMode.key,
     DriverMode.askedKey,
@@ -242,6 +252,12 @@ abstract final class BackupService {
   /// initialization has not run.
   static tz.Location warsawLocation() {
     try {
+      return tz.getLocation('Europe/Warsaw');
+    } catch (_) {}
+    // The database was not loaded on this isolate yet (or boot failed):
+    // try once more before falling back to device-local math.
+    try {
+      tzdata.initializeTimeZones();
       return tz.getLocation('Europe/Warsaw');
     } catch (_) {
       return tz.local;
@@ -444,6 +460,28 @@ abstract final class BackupService {
     };
 
     return const JsonEncoder.withIndent('  ').convert(envelope);
+  }
+
+  /// Files above this are validated on a background isolate.
+  static const int _backgroundValidateBytes = 256 * 1024;
+
+  /// [validateBackupJson] off the UI isolate for large files: decoding,
+  /// canonicalising and hashing a multi-megabyte backup dropped frames.
+  /// Small files (and widget tests, where a real isolate never completes
+  /// under fake async) stay synchronous.
+  static Future<ValidatedBackup> validateBackupJsonInBackground(
+    String rawJson, {
+    DateTime? now,
+  }) async {
+    if (rawJson.length < _backgroundValidateBytes) {
+      return validateBackupJson(rawJson, now: now);
+    }
+    final clock = (now ?? DateTime.now()).toUtc();
+    return Isolate.run(() {
+      // Each isolate has its own timezone database; Warsaw week checks need it.
+      tzdata.initializeTimeZones();
+      return validateBackupJson(rawJson, now: clock);
+    });
   }
 
   /// Parses and strictly validates [rawJson] before any live data is touched.
@@ -903,6 +941,11 @@ abstract final class BackupService {
         await resolvedPrefs.remove(kEarningsCorruptBackupKey);
       }
       await resolvedPrefs.setInt(kLifetimeTripsKey, backup.lifetimeTripsTotal);
+      // The per-week "already counted" map belongs to the history being
+      // replaced; the Earnings screen reseeds it from the restored weeks.
+      if (resolvedPrefs.containsKey(kLifetimeTripsCountedKey)) {
+        await resolvedPrefs.remove(kLifetimeTripsCountedKey);
+      }
       await resolvedPrefs.setBool(
         kLifetimeTripsBackfilledKey,
         backup.lifetimeTripsBackfilled,
@@ -916,6 +959,9 @@ abstract final class BackupService {
       }
       for (final entry in backup.settings.entries) {
         final key = entry.key;
+        // Network consent is asked on this device, never imported: a backup
+        // file must not switch GitHub access on behind the driver's back.
+        if (_consentKeys.contains(key)) continue;
         final val = entry.value;
         if (val is String) {
           await resolvedPrefs.setString(key, val);
@@ -924,8 +970,13 @@ abstract final class BackupService {
         }
       }
 
-      // 3. Write verified shift counters
-      await resolvedShiftStore.writeVerified(countersToWrite);
+      // 3. Write verified shift counters, stamping the current week boundary
+      // and clearing pre-restore ended weeks atomically under the file lock so
+      // post-restore rollWeek() cannot zero out freshly restored counters.
+      await resolvedShiftStore.writeVerifiedForRestore(
+        countersToWrite,
+        weekStartMs: currentWeekStart.millisecondsSinceEpoch,
+      );
 
       // Test hook to simulate process termination or I/O failure mid-restore.
       if (onMidRestoreFault != null) {
@@ -1074,7 +1125,8 @@ abstract final class BackupService {
     required ShiftCounterStore shiftStore,
     required TapHistoryStore tapStore,
   }) async {
-    final counters = await shiftStore.read();
+    final shiftState = await shiftStore.readFileState();
+    final counters = shiftState.counters;
     final taps = await tapStore.readAll();
     final prefsSnapshot = <String, Map<String, Object?>>{};
     final absentKeys = <String>[];
@@ -1110,6 +1162,10 @@ abstract final class BackupService {
         'c': counters.completed,
         'k': counters.canceled,
       },
+      if (shiftState.weekStartMs != null)
+        'shiftWeekStartMs': shiftState.weekStartMs,
+      if (shiftState.ended.isNotEmpty)
+        'shiftEndedWeeks': [for (final w in shiftState.ended) w.toJson()],
       'tapHistory': taps,
       'prefs': prefsSnapshot,
       'absentKeys': absentKeys,
@@ -1136,14 +1192,17 @@ abstract final class BackupService {
   }
 
   static Future<void> _clearJournal(SharedPreferences prefs) async {
+    // The prefs key is the commit marker recovery checks first, so it goes
+    // first. Deleting the file first left a window where a kill made the next
+    // launch find the marker and roll back a restore that had completed.
+    if (prefs.containsKey(journalActivePrefsKey)) {
+      await prefs.remove(journalActivePrefsKey);
+    }
     final file = await _resolveJournalFile();
     if (file != null) {
       try {
         if (await file.exists()) await file.delete();
       } catch (_) {}
-    }
-    if (prefs.containsKey(journalActivePrefsKey)) {
-      await prefs.remove(journalActivePrefsKey);
     }
   }
 
@@ -1195,7 +1254,27 @@ abstract final class BackupService {
         completed: (shiftRaw['c'] as num?)?.toInt() ?? 0,
         canceled: (shiftRaw['k'] as num?)?.toInt() ?? 0,
       );
-      await shiftStore.writeVerified(restoredCounters);
+      if (journal.containsKey('shiftWeekStartMs') ||
+          journal.containsKey('shiftEndedWeeks')) {
+        final weekRaw = journal['shiftWeekStartMs'];
+        final endedRaw = journal['shiftEndedWeeks'];
+        final ended = <EndedShiftWeek>[];
+        if (endedRaw is List) {
+          for (final item in endedRaw) {
+            final week = EndedShiftWeek.fromJson(item);
+            if (week != null) ended.add(week);
+          }
+        }
+        await shiftStore.writeFileStateVerified(
+          ShiftFileState(
+            restoredCounters,
+            weekRaw is int ? weekRaw : null,
+            ended,
+          ),
+        );
+      } else {
+        await shiftStore.writeVerified(restoredCounters);
+      }
     }
 
     final tapRaw = journal['tapHistory'];

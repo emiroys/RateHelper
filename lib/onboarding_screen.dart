@@ -140,6 +140,10 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   bool _statusLoaded = false;
   DeviceBrand _brand = DeviceBrand.other;
 
+  /// Set once the driver picks a brand by hand. The detected brand then no
+  /// longer overrides it on every resume (returning from a settings page).
+  bool _brandChosen = false;
+
   @override
   void initState() {
     super.initState();
@@ -186,7 +190,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     setState(() {
       if (overlay != null) _overlayGranted = overlay;
       if (battery != null) _batteryIgnored = battery;
-      if (brand != null) _brand = brand;
+      if (brand != null && !_brandChosen) _brand = brand;
       _statusLoaded = true;
     });
   }
@@ -533,7 +537,10 @@ class _OnboardingScreenState extends State<OnboardingScreen>
           loaded: _statusLoaded,
           ignored: _batteryIgnored,
           brand: _brand,
-          onBrandChanged: (brand) => setState(() => _brand = brand),
+          onBrandChanged: (brand) => setState(() {
+            _brand = brand;
+            _brandChosen = true;
+          }),
           onOpenSettings: () => unawaited(_openBattery()),
           onOpenAppInfo: () => unawaited(_openAppInfo()),
         );

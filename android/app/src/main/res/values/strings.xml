@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Default (English): the app maps every unsupported device language to
+     English, so the system accessibility screen does too. Turkish lives in
+     values-tr, Polish in values-pl. -->
 <resources>
-    <string name="accessibility_service_description">RateHelper, araç direksiyonunuzdaki Medya / Sonraki Şarkı tuşuna basılı tutarak (800ms) kabul edilen veya reddedilen seferlerinizi güvenle sayabilmeniz için arka planda tuş olaylarını algılar. Kısa basımlarda müzik oynatıcınız (Spotify, YouTube Music vb.) normal çalışmaya devam eder.</string>
+    <string name="accessibility_service_description">RateHelper listens for media button events in the background so you can safely count accepted or rejected trips by holding the Media / Next Track button on your steering wheel (800 ms). Short presses still reach your music player (Spotify, YouTube Music, etc.) as usual.</string>
 </resources>

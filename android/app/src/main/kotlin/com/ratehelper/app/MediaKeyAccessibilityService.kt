@@ -20,14 +20,21 @@ class MediaKeyAccessibilityService : AccessibilityService() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private var isInjecting = false
     private var pendingKeyCode = -1
     private var isLongPressTriggered = false
 
     @Volatile
     private var steeringWheelEnabled = false
 
+    /// Written on the prefs thread, read by onDestroy on the main thread.
+    @Volatile
     private var flutterPrefs: SharedPreferences? = null
+
+    /// Set by onDestroy. The prefs thread checks it after registering so a
+    /// service torn down while the file was still loading never leaks the
+    /// listener.
+    @Volatile
+    private var destroyed = false
 
     private val prefsListener =
         SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
@@ -47,18 +54,30 @@ class MediaKeyAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isServiceRunning = true
+        destroyed = false
+        // The first getSharedPreferences call reads the file, so keep it off
+        // the main thread. Register first, then read, so a toggle that lands
+        // in between is not missed.
         Thread {
             val prefs = getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
+            prefs.registerOnSharedPreferenceChangeListener(prefsListener)
             flutterPrefs = prefs
             steeringWheelEnabled = prefs.getBoolean(STEERING_WHEEL_KEY, false)
-            prefs.registerOnSharedPreferenceChangeListener(prefsListener)
+            // onDestroy may have run before flutterPrefs was set; it could not
+            // unregister then, so undo the registration here.
+            if (destroyed) {
+                prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
+                flutterPrefs = null
+            }
         }.start()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        destroyed = true
         isServiceRunning = false
         handler.removeCallbacksAndMessages(null)
+        // Unregistering twice (here and on the prefs thread) is harmless.
         flutterPrefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)
         flutterPrefs = null
     }
@@ -79,10 +98,6 @@ class MediaKeyAccessibilityService : AccessibilityService() {
                           keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
                           keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS
         if (!isTargetKey) {
-            return false
-        }
-
-        if (isInjecting) {
             return false
         }
 
@@ -123,7 +138,6 @@ class MediaKeyAccessibilityService : AccessibilityService() {
     private fun injectShortPress(keyCode: Int) {
         handler.post {
             try {
-                isInjecting = true
                 val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 val downEvent = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
                 val upEvent = KeyEvent(KeyEvent.ACTION_UP, keyCode)
@@ -131,8 +145,6 @@ class MediaKeyAccessibilityService : AccessibilityService() {
                 audioManager.dispatchMediaKeyEvent(upEvent)
             } catch (e: Exception) {
                 // Ignore injection errors
-            } finally {
-                isInjecting = false
             }
         }
     }

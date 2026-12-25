@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rate_helper/l10n.dart';
 import 'package:rate_helper/services/github_http.dart';
@@ -12,6 +13,8 @@ const _capitalizedApkUrl =
     'https://github.com/emiroys/RateHelper/releases/download/v5.1.0/app-arm64-v8a-release.apk';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('AppVersion.parse', () {
     test('accepts the bare tags this repo has published', () {
       expect(AppVersion.parse('v4'), const AppVersion(4, 0, 0));
@@ -213,6 +216,8 @@ void main() {
     test('accepts lowercase owner/repo and every known asset name', () {
       for (final file in [
         'app-arm64-v8a-release.apk',
+        'app-armeabi-v7a-release.apk',
+        'app-x86_64-release.apk',
         'app-universal-release.apk',
         'app-release.apk',
       ]) {
@@ -443,6 +448,90 @@ void main() {
     test('an unknown failure keeps the generic message', () {
       S.setLang(AppLang.tr);
       expect(updateFailureMessage(null), S.updateUnreachable);
+    });
+  });
+
+  group('ABI selection and external download', () {
+    const systemChannel = MethodChannel('com.ratehelper.app/system');
+
+    setUp(() {
+      UpdateService.instance.resetPrimaryAbiForTest();
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(systemChannel, null);
+      UpdateService.instance.resetPrimaryAbiForTest();
+    });
+
+    test('picks the device ABI URL from apk_urls', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(systemChannel, (call) async {
+            if (call.method == 'supportedAbis') return ['armeabi-v7a'];
+            return null;
+          });
+
+      const v7Url =
+          'https://github.com/emiroys/RateHelper/releases/download/v5.2.0/app-armeabi-v7a-release.apk';
+      const arm64Url =
+          'https://github.com/emiroys/RateHelper/releases/download/v5.2.0/app-arm64-v8a-release.apk';
+      final info = await UpdateService.instance.parseManifestForTest({
+        'latest': '5.2.0',
+        'build': 11,
+        'apk_urls': {'arm64-v8a': arm64Url, 'armeabi-v7a': v7Url},
+      });
+      expect(info.apkUrl.toString(), v7Url);
+    });
+
+    test('falls back to universal when the device ABI is absent', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(systemChannel, (call) async {
+            if (call.method == 'supportedAbis') return ['x86_64'];
+            return null;
+          });
+
+      const arm64Url =
+          'https://github.com/emiroys/RateHelper/releases/download/v5.2.0/app-arm64-v8a-release.apk';
+      const universalUrl =
+          'https://github.com/emiroys/RateHelper/releases/download/v5.2.0/app-universal-release.apk';
+      final info = await UpdateService.instance.parseManifestForTest({
+        'latest': '5.2.0',
+        'build': 11,
+        'apk_urls': {'arm64-v8a': arm64Url, 'universal': universalUrl},
+      });
+      expect(info.apkUrl.toString(), universalUrl);
+    });
+
+    test('launchDownload routes trusted URLs through openExternalUrl and rejects untrusted', () async {
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(systemChannel, (call) async {
+            calls.add(call);
+            if (call.method == 'openExternalUrl') return true;
+            return null;
+          });
+
+      final untrusted = UpdateInfo(
+        version: AppVersion.parse('5.2.0', build: 11),
+        displayVersion: '5.2.0',
+        apkUrl: Uri.parse('https://evil.example/app-arm64-v8a-release.apk'),
+        mandatory: false,
+        notes: null,
+      );
+      expect(await UpdateService.instance.launchDownload(untrusted), isFalse);
+      expect(calls, isEmpty);
+
+      final trusted = UpdateInfo(
+        version: AppVersion.parse('5.2.0', build: 11),
+        displayVersion: '5.2.0',
+        apkUrl: Uri.parse(_capitalizedApkUrl),
+        mandatory: false,
+        notes: null,
+      );
+      expect(await UpdateService.instance.launchDownload(trusted), isTrue);
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'openExternalUrl');
+      expect((calls.single.arguments as Map)['url'], _capitalizedApkUrl);
     });
   });
 }

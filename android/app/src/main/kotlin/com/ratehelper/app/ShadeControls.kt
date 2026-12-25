@@ -28,6 +28,15 @@ object ShadeControls : OverlayService.NotificationDecorator {
     private const val REQUEST_REJECT = 2
     private const val REQUEST_OPEN = 3
 
+    // decorate() runs on the main thread for every re-post (up to once per
+    // second), so the channel and the PendingIntents are built once and
+    // reused. The channel is re-created only when its localized name changes.
+    private var channelNameCreated: String? = null
+    private var acceptIntent: PendingIntent? = null
+    private var rejectIntent: PendingIntent? = null
+    private var openIntent: PendingIntent? = null
+    private var openIntentResolved = false
+
     override fun decorate(
         context: Context,
         builder: NotificationCompat.Builder,
@@ -49,8 +58,10 @@ object ShadeControls : OverlayService.NotificationDecorator {
             },
         )
 
-        val accept = actionIntent(context, ACTION_ACCEPT, REQUEST_ACCEPT)
-        val reject = actionIntent(context, ACTION_REJECT, REQUEST_REJECT)
+        val accept = acceptIntent
+            ?: actionIntent(context, ACTION_ACCEPT, REQUEST_ACCEPT).also { acceptIntent = it }
+        val reject = rejectIntent
+            ?: actionIntent(context, ACTION_REJECT, REQUEST_REJECT).also { rejectIntent = it }
 
         val small = RemoteViews(context.packageName, R.layout.shade_controls_small).apply {
             setTextViewText(R.id.shade_rate, rate)
@@ -97,6 +108,7 @@ object ShadeControls : OverlayService.NotificationDecorator {
      * No sound, no vibration, no badge — re-posts stay invisible.
      */
     private fun ensureChannel(context: Context, name: String) {
+        if (name == channelNameCreated) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -111,6 +123,7 @@ object ShadeControls : OverlayService.NotificationDecorator {
         }
         // Idempotent; only the name can change on an existing channel.
         manager.createNotificationChannel(channel)
+        channelNameCreated = name
     }
 
     private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent {
@@ -124,14 +137,19 @@ object ShadeControls : OverlayService.NotificationDecorator {
     }
 
     private fun openAppIntent(context: Context): PendingIntent? {
+        if (openIntentResolved) return openIntent
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-            ?: return null
-        return PendingIntent.getActivity(
-            context,
-            REQUEST_OPEN,
-            launch,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val pending = launch?.let {
+            PendingIntent.getActivity(
+                context,
+                REQUEST_OPEN,
+                it,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
+        openIntent = pending
+        openIntentResolved = true
+        return pending
     }
 
 }

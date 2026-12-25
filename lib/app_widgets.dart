@@ -482,3 +482,40 @@ class AppIconBadge extends StatelessWidget {
     );
   }
 }
+
+/// Owns a [TextEditingController] for exactly as long as a dialog route.
+///
+/// `showDialog` completes as soon as the route is popped, but the dialog is
+/// still rebuilt for its exit transition. Disposing a caller-owned controller
+/// at that point trips "used after being disposed" in debug builds; here the
+/// controller is disposed together with the route.
+class DialogTextControllerScope extends StatefulWidget {
+  const DialogTextControllerScope({
+    super.key,
+    required this.initialText,
+    required this.builder,
+  });
+
+  final String initialText;
+  final Widget Function(BuildContext context, TextEditingController controller)
+      builder;
+
+  @override
+  State<DialogTextControllerScope> createState() =>
+      _DialogTextControllerScopeState();
+}
+
+class _DialogTextControllerScopeState extends State<DialogTextControllerScope> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialText,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _controller);
+}

@@ -35,6 +35,10 @@
     <uses-permission
         android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
 
+    <!-- WAKE_LOCK is merged from the vendored flutter_overlay_window manifest
+         and kept on purpose: the app uses wakelock_plus. No native code here
+         takes a PowerManager wake lock itself. -->
+
     <application
         android:label="RateHelper"
         android:name="${applicationName}"
@@ -120,28 +124,14 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
-        <!-- Required so MainActivity.kt can resolve the battery optimization
-             settings page on OEMs that do not export it under the default
-             package_visibility filter. -->
-        <intent>
-            <action android:name="android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS"/>
-        </intent>
-        <intent>
-            <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS"/>
-        </intent>
+        <!-- https links (WhatsApp, Maps, Waze, GitHub releases). Only https is
+             ever opened: SystemSettingsHandler.openExternalUrl and the Dart
+             updater both reject other schemes. Settings screens and the APK
+             installer are started directly (startActivity + catch), so they
+             need no <queries> entry. -->
         <intent>
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="https"/>
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW"/>
-            <data android:scheme="http"/>
-        </intent>
-        <!-- Lets MainActivity.kt resolve the system package installer for the
-             in-app update hand-off. -->
-        <intent>
-            <action android:name="android.intent.action.VIEW"/>
-            <data android:mimeType="application/vnd.android.package-archive"/>
         </intent>
     </queries>
 </manifest>

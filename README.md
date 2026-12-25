@@ -3,7 +3,7 @@
 > **Identyfikator aplikacji:** `com.ratehelper.app`  
 > **Platforma docelowa:** Android (arm64-v8a, zoptymalizowane pod flagowce typu Samsung Galaxy S24 Ultra)  
 > **Framework:** Flutter (Dart) + Natywny Kotlin/Java (Android OS Layer)  
-> **Wersja bieżąca:** `5.1.0+10` (versionName `5.1.0`, pubspec build `10`, arm64 versionCode `2010`)
+> **Wersja bieżąca:** `5.1.1+11` (versionName `5.1.1`, pubspec build `11`, arm64 versionCode `2011`)
 
 ---
 
@@ -66,10 +66,10 @@
 | **Tryby Najmu: Solo, Paired, Trio** | Dynamiczne dopasowanie kosztu najmu auta dla 1, 2 lub 3 kierowców na jednym pojeździe. | `DriverMode.solo` / `.paired` / `.trio`, odrębne tabele progowe, bezwzględna niezmienność historyczna zapisanych wpisów. |
 | **Rozdział Liczników Kursów** | Kursy osobiste kierowcy zliczają postęp do darmowego tygodnia (próg 2000), podczas gdy suma kursów auta w trybie współdzielonym decyduje o progu zniżki najmu. | `driverTripCount` (odometer) oraz `carTripCountOverride` (tier lookup). |
 | **Radar Wydarzeń (Kraków)** | Kalendarz imprez masowych w Krakowie prognozujący godziny szczytów i skoków mnożników stawek. | `radar_screen.dart`. JSON z `raw.githubusercontent.com` tylko gdy automatyczne pobieranie jest włączone albo kierowca stuknie odświeżenie / „Wczytaj wydarzenia”. Ostatnia lista zostaje na dysku i pokazuje swój wiek. |
-| **Integracja z Przyciskami na Kierownicy** | Rejestracja zleceń za pomocą bezprzewodowego pilota multimedialnego Bluetooth na kierownicy bez odrywania rąk. | `MediaKeyAccessibilityService.kt`: długie przytrzymanie >800 ms; dostarczenie w `TapDelivery.kt` (ACK nakładki 1200 ms + `recordPendingTap`); `drainPendingTaps` odejmuje (nie czyści); `_drainPendingTaps` dopiero po `await _loadAndCheckReset()`. |
+| **Integracja z Przyciskami na Kierownicy** | Rejestracja zleceń za pomocą bezprzewodowego pilota multimedialnego Bluetooth na kierownicy bez odrywania rąk. | `MediaKeyAccessibilityService.kt` (`@Volatile destroyed`, brak wycieku nasłuchiwacza): długie przytrzymanie >800 ms; dostarczenie w `TapDelivery.kt` (ACK nakładki 1200 ms + `LATE_ACK_GRACE_MS` 1500 ms i kompensacja `unparkPendingTap`); dwufazowe `peekPendingTaps` → `applyDeltaVerified` → `ackPendingTaps` z rollbackiem (zamiast `drainPendingTaps`). |
 | **Sterowanie z powiadomienia (opcjonalne)** | **Ayarlar → Bildirim kontrolleri**, domyślnie wyłączone. Gdy dymek jest otwarty, powiadomienie usługi nakładki ma przyciski **Odrzuć +1** / **Akceptuj +1** i bieżący wskaźnik akceptacji (2 miejsca po przecinku, plus liczby) — bez kwot. Ukryte na ekranie blokady. `POST_NOTIFICATIONS` pytane dopiero przy włączeniu; odmowa = przełącznik zostaje wyłączony. | Treść wysyła izolat nakładki (`ShadeNotificationThrottle`, max 1 re-post/s, bez duplikatów) przez `x-slayer/overlay` → `updateNotification` → `OverlayService.notificationDecorator` (`ShadeControls.kt`, kanał `IMPORTANCE_DEFAULT` bez dźwięku). Przyciski: `PendingIntent` `FLAG_IMMUTABLE` → nieeksportowany `ShadeControlsReceiver` → `TapDelivery` (ta sama ścieżka co kierownica: ACK nakładki albo `ratehelper_pending_taps`). |
 | **Raporty PDF do Księgowości** | Generowanie miesięcznych lub rocznych zestawień przychodów i kosztów z podziałem ryczałtowym gotowych do przekazania księgowej. | `earnings_pdf_export.dart`, formatowanie `pdf`, czcionki DM Sans ładowane lokalnie z assetów. |
-| **Sprawdzanie i instalacja aktualizacji (OTA)** | Jednorazowe pytanie o GitHub (auto-aktualizacja + wydarzenia); domyślnie wyłączone. Ręcznie: **Ayarlar → Güncellemeleri denetle** (czas ostatniego sprawdzenia + wersja na tym samym wierszu). APK (~21 MB) dopiero po stuknięciu aktualizacji w dialogu; weryfikacja podpisu i `versionCode` przed instalatorem; przeglądarka tylko gdy pobranie w aplikacji się nie uda. | `lib/services/update_service.dart`, `lib/update_dialog.dart`, `lib/github_consent_dialog.dart`, `lib/services/github_access.dart`, manifest Gist (`Env.gistUrl`) + zapas GitHub Releases API, `FileProvider`, `REQUEST_INSTALL_PACKAGES`, opcjonalne `apk_sha256`, cache-bust Gist (`?_=`). |
+| **Sprawdzanie i instalacja aktualizacji (OTA)** | Jednorazowe pytanie o GitHub (auto-aktualizacja + wydarzenia); domyślnie wyłączone. Ręcznie: **Ayarlar → Güncellemeleri denetle** (czas ostatniego sprawdzenia + wersja na tym samym wierszu). APK dobierany pod ABI urządzenia (`supportedAbis`: `arm64-v8a` / `armeabi-v7a` / `x86_64` → `universal`); weryfikacja podpisu (z fallbackiem Android 9) i `versionCode`/`abi_mismatch` w tle (`BackgroundIo`); przeglądarka przez `ExternalUrl` (bez `url_launcher`). | `lib/services/update_service.dart`, `lib/update_dialog.dart`, `lib/github_consent_dialog.dart`, `lib/services/github_access.dart`, manifest Gist (`Env.gistUrl`) + zapas GitHub Releases API, `UpdateInstaller.kt`, `FileProvider`, `REQUEST_INSTALL_PACKAGES`, opcjonalne `apk_sha256`, cache-bust Gist (`?_=`). |
 
 ---
 
@@ -105,8 +105,8 @@ RateHelper działa w oparciu o dwa w pełni rozdzielone izolaty maszyny wirtualn
 ### Kluczowe decyzje architektoniczne nakładki:
 1. **Chudy silnik nakładki (Lean Engine):** Izolat nakładki ma wyłączone automatyczne ładowanie pluginów (`setAutomaticallyRegisterPlugins(false)`). Zarejestrowane są jedynie wtyczki niezbędne (`SharedPreferencesPlugin`, IPC okna oraz JNI/path_provider). Wtyczki ciężkie (URL launcher, share, wakelock) nie są dołączane do pamięci nakładki.
 2. **Rozmiar okna zoptymalizowany pod dotyk:** Okno natywne ma dokładnie rozmiar widocznego stadionu — **276×80 dp** poziomo albo **74×194 dp** pionowo (68 dp przycisk + 3 dp ramka; wysokość = 2×68 + 2×8 odstęp + 36 slot procentu + 2×3). Żaden niewidoczny obszar nie blokuje Uber/Bolt. Pion **nie** jest naiwną zamianą 80×276 — to zostawiało puste końce kapsuły.
-3. **Synchronizacja stanów bez blokowania wątku:** Liczniki bieżącej zmiany zapisywane są do lekkiego pliku `shift_counters.json` (`ShiftCounterStore`), a dziennik kliknięć do dopisywanego pliku `tap_history.jsonl` (`TapHistoryStore`, max 500 wpisów). Komunikacja między izolatami przesyła wartości bezpośrednio w ładunku wiadomości IPC — eliminuje to kosztowne przeładowania pliku SharedPreferences XML (`prefs.reload()`) przy każdym tapnięciu. `prefs.reload()` wyłącznie przy starcie izolatu nakładki. Stuknięcia na pigułce wysyłają `OverlaySync.pingCountersChanged` do ekranu głównego (współbieżne odświeżenie liczników bez minimalizacji aplikacji).
-4. **Zwijanie pigułki:** Pref `overlay_pill_collapsed` (tylko izolat nakładki). Kolejność: zwinięcie = narysuj bańkę **R** → `endOfFrame` → `resizeOverlay`; rozwinięcie = powiększ okno → `didChangeMetrics` → pełna pigułka. Treść w `OverflowBox`, żeby układ Row/Column nie pękał w oknie 48 dp.
+3. **Synchronizacja stanów bez blokowania wątku:** Liczniki bieżącej zmiany zapisywane są do lekkiego pliku `shift_counters.json` (`ShiftCounterStore`, znacznik tygodnia `w` i oczekujące tygodnie `e` dla przejścia w poniedziałek **04:00 Europe/Warsaw** przez `lib/warsaw_time.dart`), a dziennik kliknięć do dopisywanego pliku `tap_history.jsonl` (`TapHistoryStore`, max 500 wpisów). Wszystkie zapisy współdzielone między izolatami (liczniki, historia, `crash.log`) są chronione blokadą `O_EXCL` (`lib/services/file_lock.dart`). Cofanie (Undo) na ekranie głównym działa na delcie, aby zachować stuknięcia z dymka. Komunikacja między izolatami przesyła wartości bezpośrednio w ładunku wiadomości IPC — bez `prefs.reload()` przy każdym tapnięciu.
+4. **Zwijanie pigułki:** Pref `overlay_pill_collapsed` (tylko izolat nakładki). Kolejność: zwinięcie = narysuj bańkę **R** → `endOfFrame` → `resizeOverlay`; rozwinięcie = powiększ okno → `didChangeMetrics` → pełna pigułka. Treść w `OverflowBox`, żeby układ Row/Column nie pękał w oknie 48 dp. Vendored fork `packages/flutter_overlay_window` (`0.5.1-ratehelper.1`) usuwa `stopSelf()` przy ponownym `showOverlay`, sprawdza argumenty IPC (`bad_args`) i używa monokromatycznej ikony powiadomienia oraz `FLAG_IMMUTABLE`.
 5. **Slop przeciągania 20 dp (nie 20 px):** Na S24 Ultra (~3×) 20 pikseli fizycznych ≈ 7 dp i kradnie tapnięcia. Po przekroczeniu progu natywny `onTouch` wysyła do Fluttera `ACTION_CANCEL`, potem konsumuje MOVE/UP. Silnik nakładki jest niszczony w `OverlayService.onDestroy` (prawdziwy restart izolatu).
 
 ---
@@ -284,10 +284,10 @@ AppVersion.parse + porównanie numeryczne (semver + build)
 | [`release/YAYIN_TR.md`](release/YAYIN_TR.md) | Publikacja krok po kroku (TR) |
 | [`release/GITHUB_RELEASE_CHECKLIST.md`](release/GITHUB_RELEASE_CHECKLIST.md) | Checklist EN + smoke test |
 | [`release/update.json`](release/update.json) | OTA manifest (Gist şablonu) + `notes_*` (GitHub Release metni) |
-| [`release/RELEASE_NOTES_v5.1.0_*.md`](release/RELEASE_NOTES_v5.1.0_PL.md) | Pełne notatki dla kierowcy (TR / PL / EN) |
-| [`release/CHANGELOG_v5.1.0.md`](release/CHANGELOG_v5.1.0.md) | Lista zmian dla maintainerów |
+| [`release/RELEASE_NOTES_v5.1.1_*.md`](release/RELEASE_NOTES_v5.1.1_PL.md) | Pełne notatki dla kierowcy (TR / PL / EN) |
+| [`release/CHANGELOG_v5.1.1.md`](release/CHANGELOG_v5.1.1.md) | Lista zmian dla maintainerów |
 
-**Offset versionCode przy `--split-per-abi`:** arm64 build `10` → `versionCode` **2010** (`2×1000+10`). `UpdateService.pubspecBuildNumber()` redukuje `% 1000` przed porównaniem z polem `"build"` w manifeście.
+**Offset versionCode przy `--split-per-abi`:** arm64 build `11` → `versionCode` **2011** (`2×1000+11`). `UpdateService.pubspecBuildNumber()` redukuje `% 1000` przed porównaniem z polem `"build"` w manifeście.
 
 ---
 
@@ -352,6 +352,7 @@ lib/
 ├── app_colors.dart            # [DESIGN SYSTEM] 3-tonowe tła OLED, recordGold, designerGold, actionAccent
 ├── app_widgets.dart           # [DESIGN SYSTEM] Przycisk podstawowy, dodatkowy, ikony i stany puste
 ├── earnings_models.dart       # Silnik ERES, VAT 12% / opłata 4.3125%, blendedHourlyRate, isUnreported
+├── earnings_store.dart        # Bezpieczny zapis/odczyt zarobków z 2-slotową kwarantanną i scalaniem paragonów
 ├── earnings_screen.dart       # Tygodniowy arkusz zarobków, lista paragonów, wykresy i wskaźniki
 ├── earnings_pdf_export.dart   # Generator miesięcznych i rocznych raportów PDF dla księgowości
 ├── radar_screen.dart          # Kalendarz i wskaźnik zapotrzebowania imprez masowych w Krakowie
@@ -369,6 +370,7 @@ lib/
 ├── survey_api.dart            # Klient HTTPS POST /survey (to samo ORLEN_API_URL)
 ├── contact_developer.dart     # Cel WhatsApp (dart-define) albo strona zgłoszeń GitHub
 ├── external_url.dart          # Natywne otwieranie dozwolonych linków zewnętrznych
+├── warsaw_time.dart           # Granice tygodnia Europe/Warsaw (pon. 04:00) bez bazy tz dla izolatu nakładki
 ├── fonts.dart                 # Deklaracje lokalnych rodzin czcionek (DM Sans, JetBrains Mono)
 ├── l10n.dart                  # Wielojęzyczność (TR / EN / PL) oraz lokalne formatowanie walutowe
 ├── crash_logger.dart          # Lokalny bufor dziennika awarii i błędów (crash.log)
@@ -387,6 +389,8 @@ lib/
     ├── event_service.dart     # Pobieranie i buforowanie danych krakow_events.json
     ├── github_access.dart     # Przełączniki auto-update / auto-events, promptSettled
     ├── github_http.dart       # HttpClient z allowlistą hostów GitHub
+    ├── worker_http.dart       # Wspólny klient HTTPS do Cloudflare Workera
+    ├── file_lock.dart         # Blokada plików O_EXCL między izolatami (shift, tap history, crash.log)
     ├── apk_install_check.dart # Wspólna brama podpisu/wersji przed instalacją
     ├── backup_service.dart    # Eksport/przywracanie JSON, SHA-256, restore_journal.json
     └── update_service.dart    # Manifest Gist, semver, pobieranie APK, instalacja natywna
@@ -403,12 +407,19 @@ android/
 └── app/
     ├── build.gradle.kts       # Konfiguracja aplikacji, weryfikacja key.properties, desugaring
     └── src/main/kotlin/com/ratehelper/app/
-        ├── MainActivity.kt    # MethodChannel: bateria, A11y, drainPendingTaps, installApk (FileProvider)
-        ├── ShadeControls.kt   # Decorator powiadomienia + odbiornik przycisków
-        ├── TapDelivery.kt     # Jedna ścieżka zewnętrznych dotknięć (nakładka ACK albo prefs)
+        ├── MainActivity.kt              # Dispatcher MethodChannel (com.ratehelper.app/system), supportedAbis, pending taps
+        ├── BackgroundIo.kt              # Wątek roboczy I/O z gwarancją pojedynczej odpowiedzi
+        ├── BackupFileHandler.kt         # Eksport/import kopii zapasowych (SAF) w tle
+        ├── LocationHandler.kt           # Lokalizacja z osobnym CancellationSignal na dostawcę
+        ├── ScreenshotPicker.kt          # Kopiowanie zrzutu ekranu błędu w tle
+        ├── SystemSettingsHandler.kt     # Ekrany uprawnień, baterii, dostępności i dozwolone linki
+        ├── UpdateInstaller.kt           # Weryfikacja i instalacja APK (fallback podpisu Android 9, abi_mismatch)
+        ├── ShadeControls.kt             # Decorator powiadomienia (cache kanału/PendingIntent) + odbiornik przycisków
+        ├── TapDelivery.kt               # Ścieżka zewnętrznych dotknięć (ACK nakładki + kompensacja late ACK)
+        ├── TapHaptics.kt                # Wspólne wibracje dla kierownicy i powiadomień
         └── MediaKeyAccessibilityService.kt # Przechwytywanie przycisków na kierownicy
 ```
 
 ---
 
-> **RateHelper v5.1.0** — Bezkompromisowe narzędzie stworzone z perspektywy fotela kierowcy. Realna kontrola zysków na krakowskich drogach.
+> **RateHelper v5.1.1** — Bezkompromisowe narzędzie stworzone z perspektywy fotela kierowcy. Realna kontrola zysków na krakowskich drogach.

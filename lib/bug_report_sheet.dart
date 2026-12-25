@@ -162,6 +162,32 @@ abstract final class BugReportSanitizer {
     int maxEntries = defaultMaxEntries,
     int maxChars = defaultMaxChars,
   }) {
+    // The report preview rebuilds on every keystroke and ran this — a dozen
+    // regexes over up to 64 KB of log — each time. The log itself does not
+    // change while the sheet is open, so the last answer is kept.
+    if (rawLog == _memoRaw &&
+        maxEntries == _memoEntries &&
+        maxChars == _memoChars) {
+      return _memoOut;
+    }
+    final out = _sanitizeCrashLogExcerpt(rawLog, maxEntries, maxChars);
+    _memoRaw = rawLog;
+    _memoEntries = maxEntries;
+    _memoChars = maxChars;
+    _memoOut = out;
+    return out;
+  }
+
+  static String? _memoRaw;
+  static int _memoEntries = 0;
+  static int _memoChars = 0;
+  static String _memoOut = '';
+
+  static String _sanitizeCrashLogExcerpt(
+    String rawLog,
+    int maxEntries,
+    int maxChars,
+  ) {
     final trimmed = rawLog.trim();
     if (trimmed.isEmpty) return '';
 

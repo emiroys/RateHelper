@@ -1,3 +1,5 @@
+> **RateHelper fork.** Vendored path dependency, version `0.5.1-ratehelper.1`. See CHANGELOG.md for what differs from upstream.
+
 <p align="center">
   <img src="https://github.com/X-SLAYER/flutter_overlay_window/assets/22800380/d22ae453-e83d-4da6-ba68-f4eaef666ef1" height="170" alt="auto_route_logo">
 </p>

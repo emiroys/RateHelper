@@ -30,13 +30,21 @@ import 'survey_store.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Parallelize independent boot work: timezone DB load, prefs warmup,  // and crash-logger file probe all hit different I/O queues.
-  // Each boot task is independent and non-fatal: timezone falls back to
-  // device-local math, prefs to defaults, crash logging to logcat-only.
-  await Future.wait<void>([
-    Future<void>(() => tz.initializeTimeZones()).catchError((Object e) {}),
-    CrashLogger.install().catchError((Object e) {}),
-  ]);
+  // Boot work that is independent and non-fatal: the timezone database
+  // (week boundaries fall back to a retry, then device-local math) and the
+  // crash-logger file probe.
+  Object? tzError;
+  try {
+    tz.initializeTimeZones();
+  } catch (e) {
+    tzError = e;
+  }
+  await CrashLogger.install().catchError((Object e) {});
+  if (tzError != null) {
+    // Used to be swallowed: week resets then ran on UTC, one to two hours
+    // off, with nothing in the crash log to explain it.
+    loge('timezone database failed to load', name: 'boot', error: tzError);
+  }
 
   SharedPreferences? prefs;
   try {

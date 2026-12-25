@@ -737,6 +737,22 @@ class _ControllableShiftCounterStore extends ShiftCounterStore {
   Future<ShiftCounters> read() async => current;
 
   @override
+  Future<ShiftWeekRoll> rollWeek({
+    required int weekStartMs,
+    bool legacyStale = false,
+  }) async {
+    if (!legacyStale || current.isEmpty) {
+      return ShiftWeekRoll(current: current, endedWeeks: const []);
+    }
+    final ended = EndedShiftWeek(counters: current);
+    current = const ShiftCounters();
+    return ShiftWeekRoll(current: current, endedWeeks: [ended]);
+  }
+
+  @override
+  Future<void> clearEndedWeeks(int count) async {}
+
+  @override
   Future<void> write(ShiftCounters counters) async {
     current = counters;
   }
@@ -748,6 +764,7 @@ class _ControllableShiftCounterStore extends ShiftCounterStore {
     int completedDelta = 0,
     int canceledDelta = 0,
     int max = 99999,
+    int? weekStartMs,
   }) async {
     applyCalls++;
     final activeGate = gate;
@@ -930,6 +947,40 @@ void _ackAndFlushTests() {
       });
       expect(retryReply, isTrue);
       expect(store.current.accepted, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'persist step reconciles disk edits while keeping in-flight taps',
+    (tester) async {
+      // Seed disk with 10 accepted / 0 rejected.
+      store.current = const ShiftCounters(accepted: 10);
+      await tester.pumpWidget(const MaterialApp(home: OverlayWidget()));
+      await tester.pump();
+      await tester.pump();
+
+      store.gate = Completer<void>();
+
+      // Driver taps Accept (+1) -> triggers debounced persist after 300ms.
+      await tester.tap(find.byIcon(Icons.add_rounded));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(store.applyCalls, 1);
+
+      // While that write is in flight, Home updates disk and driver taps
+      // Accept once more (+1 stays in _unpersistedAccepted).
+      store.current = const ShiftCounters(accepted: 0, rejected: 1);
+      await tester.tap(find.byIcon(Icons.add_rounded));
+      await tester.pump();
+
+      // Finish the in-flight write: applyDelta adds +1 to disk's 0 => saved=1,
+      // rejected=1. Overlay reconciles to saved (1) + unpersisted (1) = 2/3.
+      store.gate!.complete();
+      store.gate = null;
+      await tester.pump();
+      await tester.pump();
+      // 2 accepted / 3 total = 66.7%.
+      expect(find.textContaining('66'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

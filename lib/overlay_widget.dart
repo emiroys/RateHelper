@@ -16,6 +16,7 @@ import 'services/backup_service.dart';
 import 'shade_controls.dart';
 import 'shift_counter_store.dart';
 import 'tap_history_store.dart';
+import 'warsaw_time.dart';
 
 enum PillOrientation {
   horizontal,
@@ -872,9 +873,38 @@ class _OverlayWidgetState extends State<OverlayWidget>
         rejectedDelta: rejected,
         completedDelta: completed,
         canceledDelta: cancels,
+        // A tap on the first Monday after 04:00 moves last week aside
+        // before it is counted, even when Home is not running.
+        weekStartMs: lastMonday4amWarsawMs(DateTime.now()),
       );
-      // Latest in-memory counts: a tap that landed during the await is
-      // already newer; pinging [saved] alone would roll home backwards.
+      // Disk is the truth after the write: it has whatever Home changed
+      // meanwhile (reset, manual edit, undo) — pushes [_applyRemoteCounters]
+      // had to drop while these taps were unpersisted. Keep taps that landed
+      // during the await on top so nothing rolls backwards.
+      if (mounted) {
+        final nextAccepted = (saved.accepted + _unpersistedAccepted).clamp(
+          0,
+          99999,
+        );
+        final nextRejected = (saved.rejected + _unpersistedRejected).clamp(
+          0,
+          99999,
+        );
+        final nextCompleted = (saved.completed + _unpersistedCompleted).clamp(
+          0,
+          99999,
+        );
+        if (nextAccepted != _accepted ||
+            nextRejected != _rejected ||
+            nextCompleted != _completed) {
+          setState(() {
+            _accepted = nextAccepted;
+            _rejected = nextRejected;
+            _completed = nextCompleted;
+          });
+          _syncShade();
+        }
+      }
       _pingMain(canceled: cancels != 0 ? saved.canceled : null);
       return true;
     } catch (e, s) {

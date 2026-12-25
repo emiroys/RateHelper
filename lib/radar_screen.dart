@@ -46,6 +46,13 @@ class _RadarScreenState extends State<RadarScreen> {
       _loading = false;
       _result = result;
     });
+    // A failed refresh still shows the saved list; say so instead of letting
+    // stale events pass as fresh.
+    if (userAsked && result.events != null && result.error != null) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(S.eventsRefreshFailed)));
+    }
   }
 
   Future<void> _handleRefresh() => _load(userAsked: true);

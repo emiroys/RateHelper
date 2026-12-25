@@ -42,15 +42,31 @@ class _FuelAddTabState extends State<FuelAddTab>
   @override
   bool get wantKeepAlive => true;
 
+  double? _shownTotal;
+  bool _shownEmpty = true;
+
   @override
   void initState() {
     super.initState();
-    _ctrl.addListener(() => setState(() {}));
+    _ctrl.addListener(_onAmountChanged);
     unawaited(_loadReceipts());
+  }
+
+  /// The tab (receipt list included) only depends on the parsed amount and on
+  /// whether the field is empty, so a keystroke that changes neither — a
+  /// grouping space, a trailing comma — no longer rebuilds all of it.
+  void _onAmountChanged() {
+    final total = _total;
+    final empty = _ctrl.text.isEmpty;
+    if (total == _shownTotal && empty == _shownEmpty) return;
+    _shownTotal = total;
+    _shownEmpty = empty;
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _ctrl.removeListener(_onAmountChanged);
     _ctrl.dispose();
     super.dispose();
   }

@@ -93,29 +93,38 @@ public class FlutterOverlayWindowPlugin implements
                 result.error("PERMISSION", "overlay permission is not enabled", null);
                 return;
             }
-            Integer height = call.argument("height");
-            Integer width = call.argument("width");
-            String alignment = call.argument("alignment");
-            String flag = call.argument("flag");
-            String overlayTitle = call.argument("overlayTitle");
-            String overlayContent = call.argument("overlayContent");
-            String notificationVisibility = call.argument("notificationVisibility");
-            boolean enableDrag = call.argument("enableDrag");
-            String positionGravity = call.argument("positionGravity");
-            Map<String, Integer> startPosition = call.argument("startPosition");
-            int startX = startPosition != null ? startPosition.getOrDefault("x", OverlayConstants.DEFAULT_XY) : OverlayConstants.DEFAULT_XY;
-            int startY = startPosition != null ? startPosition.getOrDefault("y", OverlayConstants.DEFAULT_XY) : OverlayConstants.DEFAULT_XY;
-
+            // Every argument is optional on this side: a missing or mistyped
+            // one falls back to the Dart default instead of an unboxing NPE.
+            Integer height = intArgument(call.argument("height"));
+            Integer width = intArgument(call.argument("width"));
+            String alignment = stringArgument(call.argument("alignment"));
+            String flag = stringArgument(call.argument("flag"));
+            String overlayTitle = stringArgument(call.argument("overlayTitle"));
+            String overlayContent = stringArgument(call.argument("overlayContent"));
+            String notificationVisibility = stringArgument(call.argument("notificationVisibility"));
+            boolean enableDrag = Boolean.TRUE.equals(call.argument("enableDrag"));
+            String positionGravity = stringArgument(call.argument("positionGravity"));
+            Object startPositionArg = call.argument("startPosition");
+            int startX = OverlayConstants.DEFAULT_XY;
+            int startY = OverlayConstants.DEFAULT_XY;
+            if (startPositionArg instanceof Map) {
+                Map<?, ?> startPosition = (Map<?, ?>) startPositionArg;
+                Integer x = intArgument(startPosition.get("x"));
+                Integer y = intArgument(startPosition.get("y"));
+                if (x != null) startX = x;
+                if (y != null) startY = y;
+            }
 
             WindowSetup.width = width != null ? width : -1;
             WindowSetup.height = height != null ? height : -1;
             WindowSetup.enableDrag = enableDrag;
             WindowSetup.setGravityFromAlignment(alignment != null ? alignment : "center");
             WindowSetup.setFlag(flag != null ? flag : "flagNotFocusable");
-            WindowSetup.overlayTitle = overlayTitle;
+            WindowSetup.overlayTitle = overlayTitle != null ? overlayTitle : WindowSetup.overlayTitle;
             WindowSetup.overlayContent = overlayContent == null ? "" : overlayContent;
-            WindowSetup.positionGravity = positionGravity;
-            WindowSetup.setNotificationVisibility(notificationVisibility);
+            WindowSetup.positionGravity = positionGravity != null ? positionGravity : "none";
+            WindowSetup.setNotificationVisibility(
+                    notificationVisibility != null ? notificationVisibility : "visibilityPrivate");
 
             final Intent intent = new Intent(context, OverlayService.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -128,12 +137,13 @@ public class FlutterOverlayWindowPlugin implements
         } else if (call.method.equals("isOverlayActive")) {
             result.success(OverlayService.isRunning);
             return;
-        } else if (call.method.equals("isOverlayActive")) {
-            result.success(OverlayService.isRunning);
-            return;
         } else if (call.method.equals("moveOverlay")) {
-            int x = call.argument("x");
-            int y = call.argument("y");
+            Integer x = intArgument(call.argument("x"));
+            Integer y = intArgument(call.argument("y"));
+            if (x == null || y == null) {
+                result.error("bad_args", "moveOverlay needs x and y", null);
+                return;
+            }
             result.success(OverlayService.moveOverlay(x, y));
         } else if (call.method.equals("getOverlayPosition")) {
             result.success(OverlayService.getCurrentPosition());
@@ -217,6 +227,17 @@ public class FlutterOverlayWindowPlugin implements
                 engine.getDartExecutor(),
                 OverlayConstants.MESSENGER_TAG, JSONMessageCodec.INSTANCE);
         overlayMessageChannel.send(message, reply);
+    }
+
+    /// Channel ints arrive as Integer, or Long when large; null otherwise.
+    @Nullable
+    private static Integer intArgument(@Nullable Object value) {
+        return value instanceof Number ? ((Number) value).intValue() : null;
+    }
+
+    @Nullable
+    private static String stringArgument(@Nullable Object value) {
+        return value instanceof String ? (String) value : null;
     }
 
     private boolean checkOverlayPermission() {

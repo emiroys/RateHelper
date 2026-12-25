@@ -585,6 +585,11 @@ void main() {
         Map<Object?, Object?>? ackedArgs;
 
         final calls = <String>[];
+        // Behaves like the native store: an ack removes what it acknowledges,
+        // so the cold-start drain and the backup's reconcile cannot both
+        // count the same three taps.
+        var pendingAccepted = 3;
+        var pendingRejected = 1;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(systemChannel, (call) async {
               calls.add(call.method);
@@ -592,9 +597,15 @@ void main() {
                 case 'isAccessibilityServiceEnabled':
                   return false;
                 case 'peekPendingTaps':
-                  return <String, int>{'accepted': 3, 'rejected': 1};
+                  return <String, int>{
+                    'accepted': pendingAccepted,
+                    'rejected': pendingRejected,
+                  };
                 case 'ackPendingTaps':
-                  ackedArgs = call.arguments as Map<Object?, Object?>?;
+                  final args = call.arguments as Map<Object?, Object?>?;
+                  ackedArgs = args;
+                  pendingAccepted -= (args?['accepted'] as int? ?? 0);
+                  pendingRejected -= (args?['rejected'] as int? ?? 0);
                   return true;
                 case 'saveBackupFile':
                   final args = call.arguments as Map<Object?, Object?>;
@@ -840,6 +851,22 @@ class _MemoryShiftStore extends ShiftCounterStore {
   Future<ShiftCounters> read() async => data;
 
   @override
+  Future<ShiftWeekRoll> rollWeek({
+    required int weekStartMs,
+    bool legacyStale = false,
+  }) async {
+    if (!legacyStale || data.isEmpty) {
+      return ShiftWeekRoll(current: data, endedWeeks: const []);
+    }
+    final ended = EndedShiftWeek(counters: data);
+    data = const ShiftCounters();
+    return ShiftWeekRoll(current: data, endedWeeks: [ended]);
+  }
+
+  @override
+  Future<void> clearEndedWeeks(int count) async {}
+
+  @override
   Future<void> write(ShiftCounters counters) async {
     data = counters;
   }
@@ -851,6 +878,7 @@ class _MemoryShiftStore extends ShiftCounterStore {
     int completedDelta = 0,
     int canceledDelta = 0,
     int max = 99999,
+    int? weekStartMs,
   }) async {
     data = ShiftCounters(
       accepted: (data.accepted + acceptedDelta).clamp(0, max),

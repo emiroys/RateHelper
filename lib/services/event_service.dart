@@ -7,6 +7,7 @@ import 'package:rate_helper/log.dart';
 import 'package:rate_helper/models/event_model.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../warsaw_time.dart';
 import 'github_access.dart';
 import 'github_http.dart';
 
@@ -93,9 +94,16 @@ class EventService {
       await _writeStored(result);
       return result;
     } catch (e) {
-      if (stored != null) return stored;
-      final memory = _memoryResult();
-      if (memory != null) return memory;
+      // Stale data is still shown, but carries the error so a driver who
+      // tapped refresh learns the list did not update.
+      final fallback = stored ?? _memoryResult();
+      if (fallback != null) {
+        return EventFetchResult(
+          events: fallback.events,
+          fetchedAt: fallback.fetchedAt,
+          error: e,
+        );
+      }
       return EventFetchResult(error: e);
     }
   }
@@ -131,9 +139,8 @@ class EventService {
     }
 
     loge('EventService fetch failed', name: 'events', error: lastError, stack: lastStack);
-    // Stale real data beats fresh fake data; no cache -> propagate the
-    // failure so RadarScreen's error state (with retry) finally renders.
-    if (_cachedEvents != null) return _cachedEvents!;
+    // [load] falls back to the stored or in-memory list and flags the error;
+    // returning the stale list here used to make a failed refresh look fresh.
     Error.throwWithStackTrace(lastError!, lastStack!);
   }
 
@@ -144,21 +151,29 @@ class EventService {
     try {
       client.connectionTimeout = const Duration(seconds: 8);
       final request = await client.getUrl(uri).timeout(const Duration(seconds: 8));
+      // The URL is fixed; a redirect could only lead somewhere unvetted.
+      request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      
+
       final response = await request.close().timeout(const Duration(seconds: 10));
 
       if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>().catchError((Object _) {});
         throw HttpException('HTTP ${response.statusCode}');
       }
+      if (response.contentLength > maxBodyBytes) {
+        await response.drain<void>().catchError((Object _) {});
+        throw const HttpException('events body too large');
+      }
 
-      final body = await response.transform(utf8.decoder).join().timeout(const Duration(seconds: 10));
+      final body = await _readCapped(response).timeout(const Duration(seconds: 10));
       final decoded = jsonDecode(body);
       final now = DateTime.now();
       // Keep events that started within the last 2 hours visible.
-      final List<EventModel> events = parseRemoteEvents(decoded, now: now)
-          .where((event) => event.date.isAfter(now.subtract(const Duration(hours: 2))))
-          .toList();
+      final List<EventModel> events = _upcoming(
+        parseRemoteEvents(decoded, now: now),
+        now,
+      );
 
       // Sort chronologically
       events.sort((a, b) => a.date.compareTo(b.date));
@@ -172,6 +187,28 @@ class EventService {
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// Hard cap on the events document; the real file is a few kilobytes.
+  static const int maxBodyBytes = 256 * 1024;
+
+  static Future<String> _readCapped(Stream<List<int>> body) async {
+    final bytes = <int>[];
+    await for (final chunk in body) {
+      if (bytes.length + chunk.length > maxBodyBytes) {
+        throw const HttpException('events body too large');
+      }
+      bytes.addAll(chunk);
+    }
+    return utf8.decode(bytes);
+  }
+
+  /// Events that started more than this long ago drop off the radar.
+  static const Duration _startedGrace = Duration(hours: 2);
+
+  static List<EventModel> _upcoming(Iterable<EventModel> events, DateTime now) {
+    final cutoff = now.subtract(_startedGrace);
+    return events.where((event) => event.date.isAfter(cutoff)).toList();
   }
 
   static bool _isFresh(DateTime? at) {
@@ -208,10 +245,14 @@ class EventService {
       final events = <EventModel>[];
       for (final item in decoded) {
         if (item is! Map) continue;
-        events.add(EventModel.fromJson(Map<String, dynamic>.from(item)));
+        // A row with a bad date is dropped: fromJson would re-date it to now.
+        final event = EventModel.tryFromJson(Map<String, dynamic>.from(item));
+        if (event != null) events.add(event);
       }
       return EventFetchResult(
-        events: events,
+        // Re-filtered on every read: an offline phone kept showing events
+        // that had ended days ago.
+        events: _upcoming(events, DateTime.now()),
         fetchedAt: DateTime.fromMillisecondsSinceEpoch(ms),
       );
     } catch (e, s) {
@@ -300,7 +341,9 @@ class EventService {
 
   static DateTime? _boundedDate(Object? value, DateTime now) {
     if (value is! String || value.trim().isEmpty) return null;
-    final parsed = DateTime.tryParse(value.trim());
+    // The file lists Kraków wall-clock times without an offset; reading them
+    // in the phone's zone shifted every event on a phone not set to Warsaw.
+    final parsed = parseWarsawDateTime(value);
     if (parsed == null) return null;
     final earliest = now.subtract(maxDateSkew);
     final latest = now.add(maxDateSkew);
