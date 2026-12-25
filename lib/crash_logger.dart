@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'services/file_lock.dart';
+
 /// Writes uncaught Flutter / Dart errors to a plain-text file inside
 /// the app's INTERNAL documents directory. Internal storage is fully
 /// sandboxed by the Android kernel: only RateHelper (running under its
@@ -169,17 +171,22 @@ class CrashLogger {
 
     try {
       await f.parent.create(recursive: true);
-      await f.writeAsString(
-        buf.toString(),
-        mode: FileMode.append,
-        flush: false,
-      );
-      final size = await f.length();
-      if (size > _maxBytes) {
-        final all = await f.readAsString();
-        final keep = all.substring(all.length - (_maxBytes ~/ 2));
-        await f.writeAsString(keep);
-      }
+      // Both isolates log to this file. Without the lock, one isolate's trim
+      // (read all, rewrite the newer half) could wipe the entry the other
+      // had just appended.
+      await withFileLock(f, () async {
+        await f.writeAsString(
+          buf.toString(),
+          mode: FileMode.append,
+          flush: false,
+        );
+        final size = await f.length();
+        if (size > _maxBytes) {
+          final all = await f.readAsString();
+          final keep = all.substring(all.length - (_maxBytes ~/ 2));
+          await f.writeAsString(keep);
+        }
+      });
     } catch (_) {}
   }
 }

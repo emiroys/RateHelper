@@ -437,6 +437,22 @@ class _MemoryShiftStore extends ShiftCounterStore {
   Future<ShiftCounters> read() async => data;
 
   @override
+  Future<ShiftWeekRoll> rollWeek({
+    required int weekStartMs,
+    bool legacyStale = false,
+  }) async {
+    if (!legacyStale || data.isEmpty) {
+      return ShiftWeekRoll(current: data, endedWeeks: const []);
+    }
+    final ended = EndedShiftWeek(counters: data);
+    data = const ShiftCounters();
+    return ShiftWeekRoll(current: data, endedWeeks: [ended]);
+  }
+
+  @override
+  Future<void> clearEndedWeeks(int count) async {}
+
+  @override
   Future<void> write(ShiftCounters counters) async {
     data = counters;
   }
@@ -448,6 +464,7 @@ class _MemoryShiftStore extends ShiftCounterStore {
     int completedDelta = 0,
     int canceledDelta = 0,
     int max = 99999,
+    int? weekStartMs,
   }) async {
     data = ShiftCounters(
       accepted: (data.accepted + acceptedDelta).clamp(0, max),

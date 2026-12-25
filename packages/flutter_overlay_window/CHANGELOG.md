@@ -1,3 +1,23 @@
+## 0.5.1-ratehelper.1
+RateHelper fork, vendored as a path dependency. Not published to pub.dev.
+
+Fork changes (cumulative):
+- `resizeOverlay` resizes the native window, keeping the pill on screen
+- `setWindowHidden` parks the window at 1x1px without detaching the engine
+- `updateNotification` plus a host `NotificationDecorator` hook for the foreground notification
+- `closeOverlay` flushes pending overlay counters before the engine is destroyed, and completes only after teardown
+- The overlay engine is destroyed on close (true isolate restart) and registers only the plugins it needs
+- The overlay engine no longer steals the main engine messenger
+- Drag slop raised to 20dp and Flutter receives ACTION_CANCEL before a native drag
+- Null START_STICKY restart intents stop the service instead of crashing
+
+This release:
+- `showOverlay` while a window is attached no longer calls `stopSelf()` (which destroyed the new view)
+- Null-safe channel arguments; bad input replies `bad_args` instead of crashing
+- Plain notification opens the host launcher activity with an immutable PendingIntent and uses the monochrome `notification_icon`
+- Removed dead code: duplicate `isOverlayActive` branch, `WindowSetup.showWhenLocked`, the unused `IsCloseWindow` intent path
+- Build: compileSdk 36, Java 17, minSdk 26, AGP supplied by the host app, namespace instead of manifest `package`
+
 ## 0.5.0
 - Update gradle version
 - Fix `NullPointerException` in OverlayService

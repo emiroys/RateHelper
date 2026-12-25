@@ -1,26 +1,28 @@
 # RateHelper — Sürüm yayınlama rehberi (TR)
 
-> **Bu sürüm:** `v5.1.0` (`5.1.0+10`). Örnekler v5.1.0 içindir; komutlar aynıdır.
+> **Bu sürüm:** `v5.1.1` (`5.1.1+11`). Örnekler v5.1.1 içindir; komutlar aynıdır.
 > **Altın kural:** APK GitHub Release'de yayınlanıp indirme URL'si doğrulanmadan **canlı Gist manifestini güncelleme**. Hiçbir kullanıcı yeni sürümden bu andan önce haberdar edilmemeli.
 
 Her yeni APK çıktığında **dört yer aynı sürümü** göstermeli. Biri kayarsa sürücü ya sürekli “güncelleme var” görür ya da indirme 404 verir.
 
-| Kaynak | Ne yazılır | v5.1.0 örneği |
+| Kaynak | Ne yazılır | v5.1.1 örneği |
 |--------|------------|----------------|
-| `pubspec.yaml` | `SÜRÜM+BUILD` | `5.1.0+10` |
-| GitHub Release | Tag + APK dosya adı | `v5.1.0` → `app-arm64-v8a-release.apk` |
-| Gist `update.json` | `latest`, `build`, `apk_url` | `"5.1.0"`, `10`, URL'de `v5.1.0` |
-| Telefonda footer | Otomatik (`PackageInfo`) | `v5.1.0` |
+| `pubspec.yaml` | `SÜRÜM+BUILD` | `5.1.1+11` |
+| GitHub Release | Tag + APK dosya adı | `v5.1.1` → `app-arm64-v8a-release.apk` |
+| Gist `update.json` | `latest`, `build`, `apk_url` | `"5.1.1"`, `11`, URL'de `v5.1.1` |
+| Telefonda footer | Otomatik (`PackageInfo`) | `v5.1.1` |
 
-**Kural:** Gist'teki `"latest"` ile `apk_url` içindeki release tag **aynı sürüm** olmalı. `latest: 5.1.0` + `v5.0.4` APK = kurulumdan sonra sonsuz güncelleme döngüsü.
+**Kural:** Gist'teki `"latest"` ile `apk_url` içindeki release tag **aynı sürüm** olmalı. `latest: 5.1.1` + `v5.1.0` APK = kurulumdan sonra sonsuz güncelleme döngüsü.
 
-**`apk_sha256` isteğe bağlı.** Alan yoksa veya geçersizse uygulama kontrolü atlar ve kuruluma devam eder. Varsa APK baytlarının SHA-256 özeti (küçük harf, 64 hex) olmalı; uyuşmazsa kurulum açılmaz. **v5.1.0 APK'sı derlenmeden bu alana değer yazma.**
+**`apk_sha256` isteğe bağlı.** Alan yoksa veya geçersizse uygulama kontrolü atlar ve kuruluma devam eder. Varsa APK baytlarının SHA-256 özeti (küçük harf, 64 hex) olmalı; uyuşmazsa kurulum açılmaz. **v5.1.1 APK'sı derlenmeden bu alana değer yazma.**
 
-**Build numarası:** `+` sonrası (`10`). Gist `"build": 10`. **Arm64 `versionCode` değil** (`2010` = `2×1000+10`; uygulama `% 1000` ile karşılaştırır). Pubspec build **1000'den küçük** kalsın.
+**Build numarası:** `+` sonrası (`11`). Gist `"build": 11`. **Arm64 `versionCode` değil** (`2011` = `2×1000+11`; uygulama `% 1000` ile karşılaştırır). Pubspec build **1000'den küçük** kalsın.
 
 ---
 
-## Cloudflare Worker dağıtımı (v5.1.0)
+## Cloudflare Worker dağıtımı (v5.1.1 için değişiklik yok)
+
+> **v5.1.1 notu:** v5.1.0 Worker'ı zaten canlıdaysa bu bölümü atla — v5.1.1 hiçbir backend değişikliği gerektirmez. Aşağıdaki adımlar yalnızca v5.1.0 öncesi bir Worker varsa geçerlidir.
 
 `/survey` ve `/survey/summary` canlı Worker'a dağıtılmadan anket yanıtları sunucuya ulaşmaz. Uygulama bu durumda yanıtı cihazda kuyruklar ve anketi tamamlandı işaretler; kullanıcı engellenmez, ancak veri toplanmaz.
 
@@ -55,8 +57,8 @@ Her yeni APK çıktığında **dört yer aynı sürümü** göstermeli. Biri kay
 
 ## Adım 1 — Sürüm numarasını artır
 
-1. `pubspec.yaml` → `version: 5.1.0+10`.
-2. [`release/update.json`](update.json) → `latest: "5.1.0"`, `build: 10`, `apk_url` `v5.1.0` tag'ini gösterir; kısa `notes_tr` / `notes_pl` / `notes_en`.
+1. `pubspec.yaml` → `version: 5.1.1+11`.
+2. [`release/update.json`](update.json) → `latest: "5.1.1"`, `build: 11`, `apk_url` `v5.1.1` tag'ini gösterir; kısa `notes_tr` / `notes_pl` / `notes_en`.
 3. `README.md` başlığındaki “Wersja bieżąca” satırı.
 
 ## Adım 2 — Release APK derle
@@ -78,16 +80,16 @@ flutter build apk --release --split-per-abi --obfuscate --split-debug-info=symbo
 ## Adım 3 — GitHub Release
 
 1. https://github.com/emiroys/ratehelper/releases → **Draft a new release**
-2. **Tag:** `v5.1.0` (pubspec'teki sürümle aynı)
-3. **Title:** `RateHelper v5.1.0`
-4. **Açıklama:** [`release/RELEASE_NOTES_v5.1.0_PL.md`](RELEASE_NOTES_v5.1.0_PL.md) içeriğini kopyala (kısa OTA metni `update.json` içindeki `notes_pl`'dir; ikisi farklı amaçlar içindir).
+2. **Tag:** `v5.1.1` (pubspec'teki sürümle aynı)
+3. **Title:** `RateHelper v5.1.1`
+4. **Açıklama:** [`release/RELEASE_NOTES_v5.1.1_PL.md`](RELEASE_NOTES_v5.1.1_PL.md) içeriğini kopyala (kısa OTA metni `update.json` içindeki `notes_pl`'dir; ikisi farklı amaçlar içindir).
 5. **Publish** (taslak URL indirmez)
-6. Asset adı **tam olarak:** `app-arm64-v8a-release.apk`
+6. Asset adı **tam olarak:** `app-arm64-v8a-release.apk` (isteğe bağlı olarak `app-armeabi-v7a-release.apk` ve `app-x86_64-release.apk` da yüklenebilir; v5.1.1 cihaz ABI'sine göre otomatik seçer).
 
 Doğrula:
 
 ```
-https://github.com/emiroys/ratehelper/releases/download/v5.1.0/app-arm64-v8a-release.apk
+https://github.com/emiroys/ratehelper/releases/download/v5.1.1/app-arm64-v8a-release.apk
 ```
 
 `curl -I` → **200** ve `Content-Type: application/vnd.android.package-archive`.
@@ -119,20 +121,20 @@ Hata: **Kayıtlar → Çökme kayıtları** → `[UPDATE]` satırları.
 
 ---
 
-## v5.1.0 yayın sırası (A–L)
+## v5.1.1 yayın sırası (A–L)
 
 | # | Adım | Not |
 |---|------|-----|
 | A | Tüm yerel değişiklikleri incele | `git status --short`, `git diff` |
 | B | Uzak Git commit'ini güvenli şekilde entegre et | Çalışanı kaybetmeden; gerekirse maintainer yönetir |
-| C | Cloudflare Dashboard Worker'ı doğrula ve manuel dağıt | Yukarıdaki Cloudflare bölümü |
-| D | `/prices`, `/bug-report`, `/survey`, `/surveysummary` doğrula | Canlıda test yanıtı |
-| E | Son kontroller | `flutter analyze`, `flutter test`, `npm test` (Worker) |
-| F | v5.1.0 APK'yı derle ve imzala | Adım 2 komutu; maintainer yapar |
-| G | İmzalı APK'yı gerçek cihazda test et | v5.0.4'ten veri kaybetmeden yükseltme |
+| C | Cloudflare Dashboard Worker'ı doğrula | v5.1.1 Worker değişikliği gerektirmez (v5.1.0 canlıdaysa atla) |
+| D | `/prices`, `/bug-report`, `/survey`, `/surveysummary` doğrula | Sadece Worker güncellendiyse |
+| E | Son kontroller | `flutter analyze --no-fatal-infos`, `flutter test` |
+| F | v5.1.1 APK'yı derle ve imzala | Adım 2 komutu; maintainer yapar |
+| G | İmzalı APK'yı gerçek cihazda test et | v5.1.0'dan veri kaybetmeden yükseltme |
 | H | Git değişikliklerini ve secret dışlamayı incele | `dart_defines.json`, `key.properties`, `*.jks`, `.env`, `.dev.vars` **stage edilmemeli** |
 | I | Onaylanan kaynak değişikliklerini commit et ve push et | Maintainer onayından sonra |
-| J | `v5.1.0` tag'i ve GitHub Release oluştur; doğrulanmış APK'yı yükle | Asset adı `app-arm64-v8a-release.apk` |
+| J | `v5.1.1` tag'i ve GitHub Release oluştur; doğrulanmış APK'yı yükle | Asset adı `app-arm64-v8a-release.apk` (+ isteğe bağlı `armeabi-v7a` / `x86_64`) |
 | K | Genel APK asset URL'sinin çalıştığını doğrula | `curl -I` → 200 |
 | L | Canlı Gist manifestini **en son** güncelle | Bundan önce hiçbir kullanıcı haberdar edilmez |
 

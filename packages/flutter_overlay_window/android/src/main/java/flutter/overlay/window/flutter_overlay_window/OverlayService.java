@@ -65,7 +65,6 @@ public class OverlayService extends Service implements View.OnTouchListener {
     private Integer mNavigationBarHeight = -1;
     private Resources mResources;
 
-    public static final String INTENT_EXTRA_IS_CLOSE_WINDOW = "IsCloseWindow";
     public static final String INTENT_EXTRA_HIDDEN = "hidden";
 
     /// Lets the host app restyle the foreground notification (channel,
@@ -251,22 +250,19 @@ public class OverlayService extends Service implements View.OnTouchListener {
         mResources = getApplicationContext().getResources();
         int startX = intent.getIntExtra("startX", OverlayConstants.DEFAULT_XY);
         int startY = intent.getIntExtra("startY", OverlayConstants.DEFAULT_XY);
-        boolean isCloseWindow = intent.getBooleanExtra(INTENT_EXTRA_IS_CLOSE_WINDOW, false);
-        if (isCloseWindow) {
-            if (windowManager != null) {
-                windowManager.removeView(flutterView);
-                windowManager = null;
-                flutterView.detachFromFlutterEngine();
-            }
-            stopSelf();
-            isRunning = false;
-            return START_NOT_STICKY;
-        }
         if (windowManager != null) {
-            windowManager.removeView(flutterView);
+            // showOverlay while a window is attached: swap the view in place.
+            // No stopSelf() here; it would queue onDestroy right after this
+            // call and tear down the view (and engine) attached below.
+            cancelTrayAnimation();
+            try {
+                windowManager.removeView(flutterView);
+                flutterView.detachFromFlutterEngine();
+            } catch (Exception e) {
+                Log.e("OverLay", "failed to remove previous overlay view", e);
+            }
             windowManager = null;
-            flutterView.detachFromFlutterEngine();
-            stopSelf();
+            flutterView = null;
         }
         isRunning = true;
         debugLog(this, "onStartCommand", "Service started");
@@ -280,18 +276,27 @@ public class OverlayService extends Service implements View.OnTouchListener {
         flutterView.setBackgroundColor(Color.TRANSPARENT);
         flutterChannel.setMethodCallHandler((call, result) -> {
             if (call.method.equals("updateFlag")) {
-                String flag = call.argument("flag").toString();
-                updateOverlayFlag(result, flag);
+                Object flag = call.argument("flag");
+                if (flag == null) {
+                    result.error("bad_args", "updateFlag needs flag", null);
+                    return;
+                }
+                updateOverlayFlag(result, flag.toString());
             } else if (call.method.equals("updateOverlayPosition")) {
-                int x = call.<Integer>argument("x");
-                int y = call.<Integer>argument("y");
+                Integer x = intArgument(call.argument("x"));
+                Integer y = intArgument(call.argument("y"));
+                if (x == null || y == null) {
+                    result.error("bad_args", "updateOverlayPosition needs x and y", null);
+                    return;
+                }
                 moveOverlay(x, y, result);
             } else if (call.method.equals("resizeOverlay")) {
-                Integer width = call.argument("width");
-                Integer height = call.argument("height");
-                Boolean enableDrag = call.argument("enableDrag");
+                Integer width = intArgument(call.argument("width"));
+                Integer height = intArgument(call.argument("height"));
+                Object enableDragArg = call.argument("enableDrag");
+                Boolean enableDrag = enableDragArg instanceof Boolean ? (Boolean) enableDragArg : null;
                 if (width == null || height == null) {
-                    result.error("ARGS", "resizeOverlay needs width and height", null);
+                    result.error("bad_args", "resizeOverlay needs width and height", null);
                     return;
                 }
                 resizeOverlay(width, height, enableDrag, result);
@@ -299,9 +304,10 @@ public class OverlayService extends Service implements View.OnTouchListener {
                 Object args = call.arguments();
                 updateNotification(args instanceof Map ? (Map<String, Object>) args : null, result);
             } else if (call.method.equals("setWindowHidden")) {
-                Boolean hidden = call.argument("hidden");
+                Object hiddenArg = call.argument("hidden");
+                Boolean hidden = hiddenArg instanceof Boolean ? (Boolean) hiddenArg : null;
                 if (hidden == null) {
-                    result.error("ARGS", "setWindowHidden needs hidden", null);
+                    result.error("bad_args", "setWindowHidden needs hidden", null);
                     return;
                 }
                 setWindowHidden(hidden, result);
@@ -647,22 +653,17 @@ public class OverlayService extends Service implements View.OnTouchListener {
     }
 
     private Notification buildNotification() {
-        Intent notificationIntent = new Intent(this, FlutterOverlayWindowPlugin.class);
-        int pendingFlags;
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            pendingFlags = PendingIntent.FLAG_IMMUTABLE;
-        } else {
-            pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        }
-        PendingIntent pendingIntent = PendingIntent.getActivity(this,
-                0, notificationIntent, pendingFlags);
-        final int notifyIcon = getDrawableResourceId("mipmap", "launcher");
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, OverlayConstants.CHANNEL_ID)
                 .setContentTitle(WindowSetup.overlayTitle)
                 .setContentText(WindowSetup.overlayContent)
-                .setSmallIcon(notifyIcon == 0 ? R.drawable.notification_icon : notifyIcon)
-                .setContentIntent(pendingIntent)
+                // Monochrome vector: a full-colour launcher mipmap renders as
+                // a solid blob in the status bar.
+                .setSmallIcon(R.drawable.notification_icon)
                 .setVisibility(WindowSetup.notificationVisibility);
+        PendingIntent contentIntent = launchPendingIntent();
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent);
+        }
         Map<String, Object> args = notificationArgs;
         NotificationDecorator decorator = notificationDecorator;
         if (args != null && decorator != null) {
@@ -673,6 +674,23 @@ public class OverlayService extends Service implements View.OnTouchListener {
             }
         }
         return builder.build();
+    }
+
+    /// Tapping the plain notification opens the host app's launcher
+    /// activity. Always immutable: nothing may fill in this intent.
+    @Nullable
+    private PendingIntent launchPendingIntent() {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            if (launch == null) {
+                return null;
+            }
+            return PendingIntent.getActivity(this, 0, launch,
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        } catch (Exception e) {
+            Log.e("OverLay", "notification content intent failed", e);
+            return null;
+        }
     }
 
     /// Re-posts the foreground notification under the same id, so the
@@ -739,8 +757,10 @@ public class OverlayService extends Service implements View.OnTouchListener {
         }
     }
 
-    private int getDrawableResourceId(String resType, String name) {
-        return getApplicationContext().getResources().getIdentifier(String.format("ic_%s", name), resType, getApplicationContext().getPackageName());
+    /// Channel ints arrive as Integer, or Long when large; null otherwise.
+    @Nullable
+    private static Integer intArgument(@Nullable Object value) {
+        return value instanceof Number ? ((Number) value).intValue() : null;
     }
 
     private int dpToPx(int dp) {

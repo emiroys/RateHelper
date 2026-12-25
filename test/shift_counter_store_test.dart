@@ -178,4 +178,142 @@ void main() {
     );
     expect((await store.read()).accepted, 3);
   });
+
+  group('week roll', () {
+    const week1 = 1000;
+    const week2 = 2000;
+
+    test('an unstamped legacy file is stamped without rolling', () async {
+      await store.write(const ShiftCounters(accepted: 4));
+      final roll = await store.rollWeek(weekStartMs: week1);
+      expect(roll.current, const ShiftCounters(accepted: 4));
+      expect(roll.endedWeeks, isEmpty);
+    });
+
+    test('an unstamped file rolls when the legacy reset is due', () async {
+      await store.write(const ShiftCounters(accepted: 4, rejected: 1));
+      final roll = await store.rollWeek(weekStartMs: week1, legacyStale: true);
+      expect(roll.current, const ShiftCounters());
+      expect(roll.endedWeeks, hasLength(1));
+      expect(roll.endedWeeks.single.weekStartMs, isNull);
+      expect(
+        roll.endedWeeks.single.counters,
+        const ShiftCounters(accepted: 4, rejected: 1),
+      );
+    });
+
+    test('a tap in a new week moves the old week aside first', () async {
+      await store.rollWeek(weekStartMs: week1);
+      await store.applyDelta(acceptedDelta: 5, weekStartMs: week1);
+      // The pill's first Monday tap, with Home not running.
+      final overlay = ShiftCounterStore(file: file);
+      final saved = await overlay.applyDelta(
+        acceptedDelta: 1,
+        weekStartMs: week2,
+      );
+      expect(saved, const ShiftCounters(accepted: 1));
+
+      final roll = await store.rollWeek(weekStartMs: week2);
+      expect(roll.current, const ShiftCounters(accepted: 1));
+      expect(roll.endedWeeks, hasLength(1));
+      expect(roll.endedWeeks.single.weekStartMs, week1);
+      expect(roll.endedWeeks.single.counters, const ShiftCounters(accepted: 5));
+
+      await store.clearEndedWeeks(1);
+      final again = await store.rollWeek(weekStartMs: week2);
+      expect(again.endedWeeks, isEmpty);
+      expect(again.current, const ShiftCounters(accepted: 1));
+    });
+
+    test('the overlay never stamps an unstamped file', () async {
+      await store.write(const ShiftCounters(accepted: 7));
+      final overlay = ShiftCounterStore(file: file);
+      await overlay.applyDelta(acceptedDelta: 1, weekStartMs: week2);
+      // Home still decides through the legacy reset flag.
+      final roll = await store.rollWeek(weekStartMs: week2, legacyStale: true);
+      expect(roll.endedWeeks.single.counters, const ShiftCounters(accepted: 8));
+      expect(roll.current, const ShiftCounters());
+    });
+
+    test('older builds still read the counters from a stamped file', () async {
+      await store.rollWeek(weekStartMs: week1);
+      await store.applyDelta(rejectedDelta: 2, weekStartMs: week1);
+      final raw = await file.readAsString();
+      expect(ShiftCounters.decode(raw), const ShiftCounters(rejected: 2));
+    });
+
+    test('writeVerifiedForRestore stamps week and clears ended weeks', () async {
+      await store.rollWeek(weekStartMs: week1);
+      await store.applyDelta(acceptedDelta: 9, weekStartMs: week1);
+      // Cross into week2 so week1 sits in `ended`.
+      await store.applyDelta(acceptedDelta: 1, weekStartMs: week2);
+      final before = await store.readFileState();
+      expect(before.ended, hasLength(1));
+
+      // Restoring week2 backup clears pre-restore `ended` and keeps week2 stamp.
+      await store.writeVerifiedForRestore(
+        const ShiftCounters(accepted: 25, rejected: 5),
+        weekStartMs: week2,
+      );
+      final after = await store.readFileState();
+      expect(after.counters, const ShiftCounters(accepted: 25, rejected: 5));
+      expect(after.weekStartMs, week2);
+      expect(after.ended, isEmpty);
+
+      // Post-restore rollWeek keeps freshly restored counters untouched.
+      final roll = await store.rollWeek(weekStartMs: week2);
+      expect(roll.current, const ShiftCounters(accepted: 25, rejected: 5));
+      expect(roll.endedWeeks, isEmpty);
+    });
+  });
+
+  test('concurrent deltas from two stores on one file lose nothing', () async {
+    final home = ShiftCounterStore(file: file);
+    final overlay = ShiftCounterStore(file: file);
+    await Future.wait([
+      for (var i = 0; i < 20; i++) home.applyDelta(acceptedDelta: 1),
+      for (var i = 0; i < 20; i++) overlay.applyDelta(rejectedDelta: 1),
+    ]);
+    final result = await ShiftCounterStore(file: file).read();
+    expect(result.accepted, 20);
+    expect(result.rejected, 20);
+  });
+
+  test('concurrent applyDeltaVerified and applyDelta never falsely fail', () async {
+    final home = ShiftCounterStore(file: file);
+    final overlay = ShiftCounterStore(file: file);
+    for (var i = 0; i < 10; i++) {
+      await Future.wait([
+        home.applyDeltaVerified(acceptedDelta: 1),
+        overlay.applyDelta(rejectedDelta: 1),
+        overlay.applyDelta(rejectedDelta: 1),
+      ]);
+    }
+    final result = await ShiftCounterStore(file: file).read();
+    expect(result.accepted, 10);
+    expect(result.rejected, 20);
+  });
+
+  test('readFileState and writeFileStateVerified round-trip full state', () async {
+    final state = ShiftFileState(
+      const ShiftCounters(accepted: 11, rejected: 2, completed: 9, canceled: 1),
+      5000,
+      const [
+        EndedShiftWeek(
+          counters: ShiftCounters(accepted: 40, rejected: 10),
+          weekStartMs: 4000,
+        ),
+      ],
+    );
+    await store.writeFileStateVerified(state);
+    final loaded = await ShiftCounterStore(file: file).readFileState();
+    expect(loaded.counters, state.counters);
+    expect(loaded.weekStartMs, 5000);
+    expect(loaded.ended, hasLength(1));
+    expect(loaded.ended.single.weekStartMs, 4000);
+    expect(
+      loaded.ended.single.counters,
+      const ShiftCounters(accepted: 40, rejected: 10),
+    );
+  });
 }

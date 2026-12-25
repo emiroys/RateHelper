@@ -970,8 +970,13 @@ abstract final class BackupService {
         }
       }
 
-      // 3. Write verified shift counters
-      await resolvedShiftStore.writeVerified(countersToWrite);
+      // 3. Write verified shift counters, stamping the current week boundary
+      // and clearing pre-restore ended weeks atomically under the file lock so
+      // post-restore rollWeek() cannot zero out freshly restored counters.
+      await resolvedShiftStore.writeVerifiedForRestore(
+        countersToWrite,
+        weekStartMs: currentWeekStart.millisecondsSinceEpoch,
+      );
 
       // Test hook to simulate process termination or I/O failure mid-restore.
       if (onMidRestoreFault != null) {
@@ -1120,7 +1125,8 @@ abstract final class BackupService {
     required ShiftCounterStore shiftStore,
     required TapHistoryStore tapStore,
   }) async {
-    final counters = await shiftStore.read();
+    final shiftState = await shiftStore.readFileState();
+    final counters = shiftState.counters;
     final taps = await tapStore.readAll();
     final prefsSnapshot = <String, Map<String, Object?>>{};
     final absentKeys = <String>[];
@@ -1156,6 +1162,10 @@ abstract final class BackupService {
         'c': counters.completed,
         'k': counters.canceled,
       },
+      if (shiftState.weekStartMs != null)
+        'shiftWeekStartMs': shiftState.weekStartMs,
+      if (shiftState.ended.isNotEmpty)
+        'shiftEndedWeeks': [for (final w in shiftState.ended) w.toJson()],
       'tapHistory': taps,
       'prefs': prefsSnapshot,
       'absentKeys': absentKeys,
@@ -1244,7 +1254,27 @@ abstract final class BackupService {
         completed: (shiftRaw['c'] as num?)?.toInt() ?? 0,
         canceled: (shiftRaw['k'] as num?)?.toInt() ?? 0,
       );
-      await shiftStore.writeVerified(restoredCounters);
+      if (journal.containsKey('shiftWeekStartMs') ||
+          journal.containsKey('shiftEndedWeeks')) {
+        final weekRaw = journal['shiftWeekStartMs'];
+        final endedRaw = journal['shiftEndedWeeks'];
+        final ended = <EndedShiftWeek>[];
+        if (endedRaw is List) {
+          for (final item in endedRaw) {
+            final week = EndedShiftWeek.fromJson(item);
+            if (week != null) ended.add(week);
+          }
+        }
+        await shiftStore.writeFileStateVerified(
+          ShiftFileState(
+            restoredCounters,
+            weekRaw is int ? weekRaw : null,
+            ended,
+          ),
+        );
+      } else {
+        await shiftStore.writeVerified(restoredCounters);
+      }
     }
 
     final tapRaw = journal['tapHistory'];

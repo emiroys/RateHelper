@@ -40,6 +40,7 @@ import 'shift_counter_store.dart';
 import 'startup_language.dart';
 import 'tap_history_store.dart';
 import 'update_dialog.dart';
+import 'warsaw_time.dart';
 
 enum TripGoal {
   tier0(
@@ -181,14 +182,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _keyArchive = 'weekly_archive';
   static const _keyLang = 'appLanguage';
 
-  static tz.Location get _warsaw {
-    try {
-      return tz.getLocation('Europe/Warsaw');
-    } catch (_) {
-      // Fallback if tz.initializeTimeZones() failed in main.dart
-      return tz.local;
-    }
-  }
+  static tz.Location get _warsaw => BackupService.warsawLocation();
 
   static const _cardColor = AppColors.card;
   static const _emerald = AppColors.emerald;
@@ -264,10 +258,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _hidePill = false;
   TripGoal _selectedGoal = TripGoal.tier1;
 
-  int? _prevAccepted;
-  int? _prevRejected;
-  int? _prevCompleted;
-  int? _prevCanceled;
+  /// What the last in-app edit changed, per counter. Undo subtracts this
+  /// rather than restoring the old absolute numbers: the pill, the steering
+  /// wheel and pending-tap drains keep moving the counters after the edit,
+  /// and a snapshot restore would silently erase every one of those taps.
+  ({int accepted, int rejected, int completed, int canceled})? _undoDelta;
 
   int _baselineAccepted = 0;
   int _baselineRejected = 0;
@@ -281,7 +276,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _baselineCanceled = canceledTrips;
   }
 
+  /// Replaces the in-memory counters with what is on disk, keeping any in-app
+  /// taps still inside the save debounce on top. The baseline moves to disk
+  /// ([saved]), not memory, so taps that landed during an in-flight write
+  /// stay pending for the next save.
+  void _adoptStoredCounters(ShiftCounters saved) {
+    if (!mounted) return;
+    acceptedRequests =
+        (saved.accepted + (acceptedRequests - _baselineAccepted)).clamp(
+          0,
+          99999,
+        );
+    rejectedRequests =
+        (saved.rejected + (rejectedRequests - _baselineRejected)).clamp(
+          0,
+          99999,
+        );
+    completedTrips = (saved.completed + (completedTrips - _baselineCompleted))
+        .clamp(0, 99999);
+    canceledTrips = (saved.canceled + (canceledTrips - _baselineCanceled))
+        .clamp(0, 99999);
+    _baselineAccepted = saved.accepted;
+    _baselineRejected = saved.rejected;
+    _baselineCompleted = saved.completed;
+    _baselineCanceled = saved.canceled;
+  }
+
   Timer? _saveDebounce;
+  Timer? _weekBoundaryTimer;
+  Future<void>? _drainInFlight;
+  bool _drainAgain = false;
   Timer? _wakelockIdleTimer;
 
   /// Our view of whether the wakelock is currently acquired, so repeated
@@ -310,7 +334,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// One apply per frame when the pill sends a burst of counter pings.
   final OverlayCounterBurst _overlayBurst = OverlayCounterBurst();
 
-  bool get _canUndo => _prevAccepted != null;
+  bool get _canUndo => _undoDelta != null;
 
   int get totalRequests => acceptedRequests + rejectedRequests;
   double get acceptanceRate =>
@@ -507,6 +531,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _settingsClosed = true;
     _settings.dispose();
     _overlayListenerSub?.cancel();
+    _weekBoundaryTimer?.cancel();
     _wakelockIdleTimer?.cancel();
     // Cancels the debounce itself; cancelling it first would hide the
     // pending taps from the isActive check and drop them.
@@ -677,20 +702,92 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _drainPendingTaps() async {
-    try {
-      final Map<dynamic, dynamic>? result = await _kSysChannel.invokeMethod(
-        'drainPendingTaps',
-      );
-      if (result != null) {
-        final int accepted = result['accepted'] as int? ?? 0;
-        final int rejected = result['rejected'] as int? ?? 0;
-        if (accepted > 0) _change(_keyAccepted, accepted);
-        if (rejected > 0) _change(_keyRejected, rejected);
-      }
-    } catch (e, s) {
-      loge('Failed to drain pending taps', name: 'home', error: e, stack: s);
+  /// Moves steering-wheel / shade taps parked natively into the counters.
+  ///
+  /// Two-phase, same as the backup path: peek, write the delta to disk
+  /// (verified inside the file lock), and only then ack the native store.
+  /// The old one-shot `drainPendingTaps` cleared natively before the delta
+  /// was durable, so a kill in between lost the taps, and draining through
+  /// [_change] made them "undoable".
+  Future<void> _drainPendingTaps() {
+    if (_drainInFlight != null) {
+      _drainAgain = true;
+      return _drainInFlight!;
     }
+    final run = () async {
+      do {
+        _drainAgain = false;
+        try {
+          await _reconcilePendingTaps();
+        } catch (e, s) {
+          loge('Failed to drain pending taps', name: 'home', error: e, stack: s);
+        }
+      } while (_drainAgain && mounted && !_backupRestoreInFlight);
+    }();
+    _drainInFlight = run.whenComplete(() => _drainInFlight = null);
+    return _drainInFlight!;
+  }
+
+  /// Returns false when native taps were peeked but could not be committed.
+  Future<bool> _reconcilePendingTaps() async {
+    Map<dynamic, dynamic>? peeked;
+    try {
+      peeked = await _kSysChannel.invokeMethod<Map<dynamic, dynamic>>(
+        'peekPendingTaps',
+      );
+    } on MissingPluginException {
+      peeked = null;
+    }
+    if (peeked == null) return true;
+    final int pendingAcc = (peeked['accepted'] as int? ?? 0).clamp(0, 99999);
+    final int pendingRej = (peeked['rejected'] as int? ?? 0).clamp(0, 99999);
+    if (pendingAcc == 0 && pendingRej == 0) return true;
+
+    // Settle in-app taps first so the fold-in below starts from disk.
+    if (_saveDebounce?.isActive ?? false) {
+      _saveDebounce!.cancel();
+      await _saveDataNow();
+    }
+    final int pendingComp = (_autoCompleteTrips && pendingAcc > 0)
+        ? pendingAcc
+        : 0;
+    final saved = await ShiftCounterStore.instance.applyDeltaVerified(
+      acceptedDelta: pendingAcc,
+      rejectedDelta: pendingRej,
+      completedDelta: pendingComp,
+      weekStartMs: _currentWeekStartMs(),
+    );
+    bool? acked;
+    try {
+      acked = await _kSysChannel.invokeMethod<bool>('ackPendingTaps', {
+        'accepted': pendingAcc,
+        'rejected': pendingRej,
+      });
+    } catch (_) {
+      acked = false;
+    }
+    if (acked != true) {
+      // Roll back the disk delta so the unacknowledged native taps are not
+      // double-counted by the next reconcile.
+      try {
+        final reverted = await ShiftCounterStore.instance.applyDeltaVerified(
+          acceptedDelta: -pendingAcc,
+          rejectedDelta: -pendingRej,
+          completedDelta: -pendingComp,
+        );
+        _adoptStoredCounters(reverted);
+      } catch (_) {}
+      return false;
+    }
+    _adoptStoredCounters(saved);
+    unawaited(
+      OverlaySync.notifyCountersChanged(
+        accepted: saved.accepted,
+        rejected: saved.rejected,
+        completed: saved.completed,
+      ),
+    );
+    return true;
   }
 
   Future<void> _refreshOverlayState() async {
@@ -725,6 +822,64 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   tz.TZDateTime _nowWarsaw() => tz.TZDateTime.now(_warsaw);
 
+  int _currentWeekStartMs() =>
+      _lastMonday4amWarsaw(_nowWarsaw()).millisecondsSinceEpoch;
+
+  /// Re-runs the load at the next Monday 04:00 while Home stays open, so a
+  /// driver keeping the screen on across the boundary still gets last week
+  /// archived and the counters zeroed without leaving the app.
+  void _armWeekBoundaryTimer() {
+    _weekBoundaryTimer?.cancel();
+    final now = DateTime.now();
+    final nextMs = nextMonday4amWarsawMs(now);
+    final wait = Duration(
+      milliseconds: math.max(0, nextMs - now.millisecondsSinceEpoch) + 1000,
+    );
+    _weekBoundaryTimer = Timer(wait, () {
+      if (!mounted || _backupRestoreInFlight) return;
+      unawaited(_reloadAndSync());
+    });
+  }
+
+  /// Writes the weeks the store rolled over into the weekly archive, then
+  /// lets the store forget them. Re-archiving after a crash in between is
+  /// harmless: [collapseWeeklyArchive] keeps one row per week.
+  Future<void> _archiveEndedWeeks(
+    SharedPreferences prefs,
+    List<EndedShiftWeek> ended,
+    tz.TZDateTime currentBoundary,
+    TripGoal goal,
+  ) async {
+    final snaps = <String>[];
+    for (final week in ended) {
+      final stampedMs = week.weekStartMs;
+      // An unstamped week (file from an older build) is the one before
+      // [currentBoundary]. Built from the calendar date, not subtract(7
+      // days), so a DST week still lands on Monday 04:00.
+      final start = stampedMs != null
+          ? tz.TZDateTime.fromMillisecondsSinceEpoch(_warsaw, stampedMs)
+          : tz.TZDateTime(
+              _warsaw,
+              currentBoundary.year,
+              currentBoundary.month,
+              currentBoundary.day - 7,
+              4,
+            );
+      final snap = _buildArchiveEntry(week.counters, start, goal);
+      if (snap != null) snaps.add(snap);
+    }
+    if (snaps.isNotEmpty) {
+      final archive = prefs.getStringList(_keyArchive) ?? [];
+      var collapsed = collapseWeeklyArchive([...archive, ...snaps]);
+      if (collapsed.length > _maxArchiveEntries) {
+        collapsed = collapsed.sublist(collapsed.length - _maxArchiveEntries);
+      }
+      await prefs.setStringList(_keyArchive, collapsed);
+    }
+    await ShiftCounterStore.instance.clearEndedWeeks(ended.length);
+    await prefs.setInt(_keyLastReset, _nowWarsaw().millisecondsSinceEpoch);
+  }
+
   Future<void> _loadAndCheckReset() async {
     if (_isLoadingOrResetting) return;
     _isLoadingOrResetting = true;
@@ -738,8 +893,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       unawaited(TapHistoryStore.instance.migrateFromPrefs(prefs));
       await ShiftCounterStore.instance.migrateFromPrefs(prefs);
-      final stored = await ShiftCounterStore.instance.read();
-      if (!mounted) return;
 
       final now = _nowWarsaw();
       final resetBoundary = _lastMonday4amWarsaw(now);
@@ -748,6 +901,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _warsaw,
         lastResetMs,
       );
+
+      // The store rolls the week itself: the overlay may already have moved
+      // last week aside when the first Monday tap landed on the pill. Only an
+      // unstamped file from an older build still relies on lastReset.
+      final roll = await ShiftCounterStore.instance.rollWeek(
+        weekStartMs: resetBoundary.millisecondsSinceEpoch,
+        legacyStale: lastReset.isBefore(resetBoundary),
+      );
+      final stored = roll.current;
+      if (!mounted) return;
 
       final goalStr = prefs.getString(_keyTripGoal);
       final loadedGoal = goalStr != null
@@ -773,69 +936,49 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }());
       }
 
-      if (lastReset.isBefore(resetBoundary)) {
+      if (roll.endedWeeks.isNotEmpty || lastReset.isBefore(resetBoundary)) {
         // Pass the loaded tier: _selectedGoal is still the default until the
         // setState below, and the archived week must remember the real goal.
-        // The counters belong to the week that just ended, not the one
-        // starting at [resetBoundary]. Built from the calendar date, not
-        // subtract(7 days), so a DST week still lands on Monday 04:00.
-        final endedWeekStart = tz.TZDateTime(
-          _warsaw,
-          resetBoundary.year,
-          resetBoundary.month,
-          resetBoundary.day - 7,
-          4,
+        await _archiveEndedWeeks(
+          prefs,
+          roll.endedWeeks,
+          resetBoundary,
+          loadedGoal,
         );
-        await _performReset(prefs, endedWeekStart, stored, loadedGoal);
-        if (mounted) {
-          setState(() {
-            _selectedGoal = loadedGoal;
-            _autoCompleteTrips = prefs.getBool(_keyAutoComplete) ?? false;
-            _steeringWheelEnabled = prefs.getBool(_keySteeringWheel) ?? false;
-            _keepScreenOn = prefs.getBool(_keyKeepScreenOn) ?? false;
-            _pillOrientation = PillOrientation.fromPrefs(prefs);
-            _showOverlayCancelButton =
-                prefs.getBool(OverlayWidget.cancelButtonPrefsKey) ?? false;
-            _notificationControls =
-                prefs.getBool(ShadeControls.prefsKey) ?? false;
-            _hidePill = ShadeControls.pillHidden(
-              notificationControls: _notificationControls,
-              hidePill: prefs.getBool(ShadeControls.hidePillPrefsKey) ?? false,
-            );
-          });
-          _publishSettings();
-        }
-      } else {
         if (!mounted) return;
-        setState(() {
-          _selectedGoal = loadedGoal;
-          acceptedRequests = stored.accepted;
-          rejectedRequests = stored.rejected;
-          completedTrips = stored.completed;
-          canceledTrips = stored.canceled;
-          _autoCompleteTrips = prefs.getBool(_keyAutoComplete) ?? false;
-          _steeringWheelEnabled = prefs.getBool(_keySteeringWheel) ?? false;
-          _keepScreenOn = prefs.getBool(_keyKeepScreenOn) ?? false;
-          _pillOrientation = PillOrientation.fromPrefs(prefs);
-          _showOverlayCancelButton =
-              prefs.getBool(OverlayWidget.cancelButtonPrefsKey) ?? false;
-          _notificationControls =
-              prefs.getBool(ShadeControls.prefsKey) ?? false;
-          _hidePill = ShadeControls.pillHidden(
-            notificationControls: _notificationControls,
-            hidePill: prefs.getBool(ShadeControls.hidePillPrefsKey) ?? false,
-          );
-          _syncBaseline();
-        });
-        _publishSettings();
-        unawaited(
-          OverlaySync.notifyCountersChanged(
-            accepted: acceptedRequests,
-            rejected: rejectedRequests,
-            completed: completedTrips,
-          ),
-        );
+        _clearUndo();
       }
+
+      if (!mounted) return;
+      setState(() {
+        _selectedGoal = loadedGoal;
+        acceptedRequests = stored.accepted;
+        rejectedRequests = stored.rejected;
+        completedTrips = stored.completed;
+        canceledTrips = stored.canceled;
+        _autoCompleteTrips = prefs.getBool(_keyAutoComplete) ?? false;
+        _steeringWheelEnabled = prefs.getBool(_keySteeringWheel) ?? false;
+        _keepScreenOn = prefs.getBool(_keyKeepScreenOn) ?? false;
+        _pillOrientation = PillOrientation.fromPrefs(prefs);
+        _showOverlayCancelButton =
+            prefs.getBool(OverlayWidget.cancelButtonPrefsKey) ?? false;
+        _notificationControls =
+            prefs.getBool(ShadeControls.prefsKey) ?? false;
+        _hidePill = ShadeControls.pillHidden(
+          notificationControls: _notificationControls,
+          hidePill: prefs.getBool(ShadeControls.hidePillPrefsKey) ?? false,
+        );
+        _syncBaseline();
+      });
+      _publishSettings();
+      unawaited(
+        OverlaySync.notifyCountersChanged(
+          accepted: acceptedRequests,
+          rejected: rejectedRequests,
+          completed: completedTrips,
+        ),
+      );
+      _armWeekBoundaryTimer();
       _applyWakelockPolicy();
     } catch (e, s) {
       // Logged rather than rethrown: _init's remaining stages (pending-tap
@@ -929,20 +1072,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await prefs.setStringList(_keyArchive, collapsed);
     }
 
-    await ShiftCounterStore.instance.write(const ShiftCounters());
+    // Subtract what was archived instead of writing zeros, so a pill tap
+    // landing between the read above and this write stays counted.
+    final remaining = await ShiftCounterStore.instance.applyDelta(
+      acceptedDelta: -counts.accepted,
+      rejectedDelta: -counts.rejected,
+      completedDelta: -counts.completed,
+      canceledDelta: -counts.canceled,
+    );
     await prefs.setInt(_keyLastReset, _nowWarsaw().millisecondsSinceEpoch);
 
     if (!mounted) return;
     setState(() {
-      acceptedRequests = 0;
-      rejectedRequests = 0;
-      completedTrips = 0;
-      canceledTrips = 0;
+      acceptedRequests = remaining.accepted;
+      rejectedRequests = remaining.rejected;
+      completedTrips = remaining.completed;
+      canceledTrips = remaining.canceled;
       _clearUndo();
       _syncBaseline();
     });
     unawaited(
-      OverlaySync.notifyCountersChanged(accepted: 0, rejected: 0, completed: 0),
+      OverlaySync.notifyCountersChanged(
+        accepted: remaining.accepted,
+        rejected: remaining.rejected,
+        completed: remaining.completed,
+      ),
     );
   }
 
@@ -1013,26 +1167,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       rejectedDelta: rejectedDelta,
       completedDelta: completedDelta,
       canceledDelta: canceledDelta,
+      weekStartMs: _currentWeekStartMs(),
     );
 
-    if (mounted) {
-      // Fold in anything tapped while the write was running.
-      acceptedRequests =
-          (saved.accepted + (acceptedRequests - _baselineAccepted)).clamp(
-            0,
-            99999,
-          );
-      rejectedRequests =
-          (saved.rejected + (rejectedRequests - _baselineRejected)).clamp(
-            0,
-            99999,
-          );
-      completedTrips = (saved.completed + (completedTrips - _baselineCompleted))
-          .clamp(0, 99999);
-      canceledTrips = (saved.canceled + (canceledTrips - _baselineCanceled))
-          .clamp(0, 99999);
-      _syncBaseline();
-    }
+    // Fold in anything tapped while the write was running, and keep it
+    // pending: the baseline moves to what is on disk, not to memory, so the
+    // next save still ships those taps. Syncing the baseline to memory here
+    // used to mark them saved, and the following save snapped them away.
+    _adoptStoredCounters(saved);
 
     unawaited(
       OverlaySync.notifyCountersChanged(
@@ -1043,65 +1185,80 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _snapshotUndo() {
-    _prevAccepted = acceptedRequests;
-    _prevRejected = rejectedRequests;
-    _prevCompleted = completedTrips;
-    _prevCanceled = canceledTrips;
-    _undoAvailable.value = true;
+  /// Runs [edit] and records exactly what it changed (after clamping) as the
+  /// undo step.
+  void _recordUndo(void Function() edit) {
+    final a = acceptedRequests;
+    final r = rejectedRequests;
+    final c = completedTrips;
+    final k = canceledTrips;
+    edit();
+    final delta = (
+      accepted: acceptedRequests - a,
+      rejected: rejectedRequests - r,
+      completed: completedTrips - c,
+      canceled: canceledTrips - k,
+    );
+    final changed =
+        delta.accepted != 0 ||
+        delta.rejected != 0 ||
+        delta.completed != 0 ||
+        delta.canceled != 0;
+    _undoDelta = changed ? delta : null;
+    _undoAvailable.value = changed;
   }
 
   void _clearUndo() {
-    _prevAccepted = null;
-    _prevRejected = null;
-    _prevCompleted = null;
-    _prevCanceled = null;
+    _undoDelta = null;
     _undoAvailable.value = false;
   }
 
   void _undo() {
     if (_backupRestoreInFlight || !_canUndo) return;
-    acceptedRequests = _prevAccepted!;
-    rejectedRequests = _prevRejected!;
-    completedTrips = _prevCompleted!;
-    canceledTrips = _prevCanceled!;
+    final d = _undoDelta!;
+    acceptedRequests = (acceptedRequests - d.accepted).clamp(0, 99999);
+    rejectedRequests = (rejectedRequests - d.rejected).clamp(0, 99999);
+    completedTrips = (completedTrips - d.completed).clamp(0, 99999);
+    canceledTrips = (canceledTrips - d.canceled).clamp(0, 99999);
     _clearUndo();
     _scheduleSave();
   }
 
   void _change(String key, int delta) {
     if (_backupRestoreInFlight) return;
-    _snapshotUndo();
-    switch (key) {
-      case _keyAccepted:
-        acceptedRequests = (acceptedRequests + delta).clamp(0, 99999);
-        if (delta > 0 && _autoCompleteTrips) {
+    _recordUndo(() {
+      switch (key) {
+        case _keyAccepted:
+          acceptedRequests = (acceptedRequests + delta).clamp(0, 99999);
+          if (delta > 0 && _autoCompleteTrips) {
+            completedTrips = (completedTrips + delta).clamp(0, 99999);
+          }
+        case _keyRejected:
+          rejectedRequests = (rejectedRequests + delta).clamp(0, 99999);
+        case _keyCompleted:
           completedTrips = (completedTrips + delta).clamp(0, 99999);
-        }
-      case _keyRejected:
-        rejectedRequests = (rejectedRequests + delta).clamp(0, 99999);
-      case _keyCompleted:
-        completedTrips = (completedTrips + delta).clamp(0, 99999);
-      case _keyCanceled:
-        canceledTrips = (canceledTrips + delta).clamp(0, 99999);
-    }
+        case _keyCanceled:
+          canceledTrips = (canceledTrips + delta).clamp(0, 99999);
+      }
+    });
     _scheduleSave();
   }
 
   void _setCounter(String key, int value) {
     if (_backupRestoreInFlight) return;
-    _snapshotUndo();
     final clamped = value.clamp(0, 99999);
-    switch (key) {
-      case _keyAccepted:
-        acceptedRequests = clamped;
-      case _keyRejected:
-        rejectedRequests = clamped;
-      case _keyCompleted:
-        completedTrips = clamped;
-      case _keyCanceled:
-        canceledTrips = clamped;
-    }
+    _recordUndo(() {
+      switch (key) {
+        case _keyAccepted:
+          acceptedRequests = clamped;
+        case _keyRejected:
+          rejectedRequests = clamped;
+        case _keyCompleted:
+          completedTrips = clamped;
+        case _keyCanceled:
+          canceledTrips = clamped;
+      }
+    });
     _scheduleSave();
   }
 

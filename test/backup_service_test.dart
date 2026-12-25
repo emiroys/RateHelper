@@ -692,5 +692,185 @@ void main() {
         expect(prefs.getBool(BackupService.journalActivePrefsKey), isNull);
       },
     );
+
+    test(
+      'restoring current-week backup clears stale week stamp and ended weeks',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'ratehelper-restore-stale-week-',
+        );
+        addTearDown(() async {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        });
+        final shiftFile = File(
+          '${tempDir.path}${Platform.pathSeparator}shift_counters.json',
+        );
+        final tapFile = File(
+          '${tempDir.path}${Platform.pathSeparator}tap_history.jsonl',
+        );
+        final journalFile = File(
+          '${tempDir.path}${Platform.pathSeparator}restore_journal.json',
+        );
+        ShiftCounterStore.resetInstanceForTest(file: shiftFile);
+        TapHistoryStore.resetInstanceForTest(file: tapFile);
+        BackupService.resetForTest(journalFile: journalFile);
+
+        final warsaw = BackupService.warsawLocation();
+        final now = tz.TZDateTime(warsaw, 2026, 10, 28, 12); // Wednesday
+        final currentWeekStart = BackupService.lastMonday4amWarsaw(now);
+        final prevWeekStart = tz.TZDateTime(
+          warsaw,
+          currentWeekStart.year,
+          currentWeekStart.month,
+          currentWeekStart.day - 7,
+          4,
+        );
+        final twoWeeksAgoStart = tz.TZDateTime(
+          warsaw,
+          currentWeekStart.year,
+          currentWeekStart.month,
+          currentWeekStart.day - 14,
+          4,
+        );
+
+        // Build a valid current-week backup containing accepted: 25, rejected: 5.
+        SharedPreferences.setMockInitialValues({
+          'lastResetTimestamp': currentWeekStart.millisecondsSinceEpoch,
+          'appLanguage': 'en',
+        });
+        final prefs = await SharedPreferences.getInstance();
+        await ShiftCounterStore.instance.writeVerifiedForRestore(
+          const ShiftCounters(accepted: 25, rejected: 5, completed: 20),
+          weekStartMs: currentWeekStart.millisecondsSinceEpoch,
+        );
+        final backupJson = await BackupService.createBackupJson(
+          prefs: prefs,
+          appVersion: '5.1.0',
+          now: now,
+        );
+        final validated = BackupService.validateBackupJson(
+          backupJson,
+          now: now,
+        );
+
+        // Now seed device shift_counters.json with a stale week stamp AND a
+        // non-empty pre-restore `ended` list.
+        await ShiftCounterStore.instance.writeFileStateVerified(
+          ShiftFileState(
+            const ShiftCounters(accepted: 99, rejected: 1),
+            prevWeekStart.millisecondsSinceEpoch,
+            [
+              EndedShiftWeek(
+                counters: const ShiftCounters(accepted: 77, rejected: 3),
+                weekStartMs: twoWeeksAgoStart.millisecondsSinceEpoch,
+              ),
+            ],
+          ),
+        );
+
+        // Restore the current-week backup.
+        await BackupService.restoreBackup(validated, prefs: prefs, now: now);
+
+        // Post-restore rollWeek() MUST keep the restored counters and MUST NOT
+        // archive the pre-restore ended week.
+        final roll = await ShiftCounterStore.instance.rollWeek(
+          weekStartMs: currentWeekStart.millisecondsSinceEpoch,
+        );
+        expect(
+          roll.current,
+          const ShiftCounters(accepted: 25, rejected: 5, completed: 20),
+        );
+        expect(roll.endedWeeks, isEmpty);
+      },
+    );
+
+    test(
+      'mid-restore rollback preserves pre-restore weekStartMs and ended weeks',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'ratehelper-rollback-state-',
+        );
+        addTearDown(() async {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        });
+        final shiftFile = File(
+          '${tempDir.path}${Platform.pathSeparator}shift_counters.json',
+        );
+        final tapFile = File(
+          '${tempDir.path}${Platform.pathSeparator}tap_history.jsonl',
+        );
+        final journalFile = File(
+          '${tempDir.path}${Platform.pathSeparator}restore_journal.json',
+        );
+        ShiftCounterStore.resetInstanceForTest(file: shiftFile);
+        TapHistoryStore.resetInstanceForTest(file: tapFile);
+        BackupService.resetForTest(journalFile: journalFile);
+
+        final warsaw = BackupService.warsawLocation();
+        final now = tz.TZDateTime(warsaw, 2026, 10, 28, 12);
+        final currentWeekStart = BackupService.lastMonday4amWarsaw(now);
+        final prevWeekStart = tz.TZDateTime(
+          warsaw,
+          currentWeekStart.year,
+          currentWeekStart.month,
+          currentWeekStart.day - 7,
+          4,
+        );
+
+        SharedPreferences.setMockInitialValues({
+          'lastResetTimestamp': currentWeekStart.millisecondsSinceEpoch,
+          'appLanguage': 'en',
+        });
+        final prefs = await SharedPreferences.getInstance();
+        await ShiftCounterStore.instance.writeVerifiedForRestore(
+          const ShiftCounters(accepted: 50, rejected: 2),
+          weekStartMs: currentWeekStart.millisecondsSinceEpoch,
+        );
+        final backupJson = await BackupService.createBackupJson(
+          prefs: prefs,
+          appVersion: '5.1.0',
+          now: now,
+        );
+        final validated = BackupService.validateBackupJson(
+          backupJson,
+          now: now,
+        );
+
+        final originalState = ShiftFileState(
+          const ShiftCounters(accepted: 12, rejected: 4),
+          prevWeekStart.millisecondsSinceEpoch,
+          [
+            EndedShiftWeek(
+              counters: const ShiftCounters(accepted: 33, rejected: 7),
+              weekStartMs: prevWeekStart
+                  .subtract(const Duration(days: 7))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        );
+        await ShiftCounterStore.instance.writeFileStateVerified(originalState);
+
+        await expectLater(
+          () => BackupService.restoreBackup(
+            validated,
+            prefs: prefs,
+            now: now,
+            onMidRestoreFault: () async {
+              throw StateError('Simulated crash');
+            },
+          ),
+          throwsStateError,
+        );
+
+        final recovered = await ShiftCounterStore.instance.readFileState();
+        expect(recovered.counters, originalState.counters);
+        expect(recovered.weekStartMs, originalState.weekStartMs);
+        expect(recovered.ended, hasLength(1));
+        expect(
+          recovered.ended.single.counters,
+          const ShiftCounters(accepted: 33, rejected: 7),
+        );
+      },
+    );
   });
 }

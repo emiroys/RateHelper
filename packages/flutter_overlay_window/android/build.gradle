@@ -1,16 +1,9 @@
-group 'flutter.overlay.window.flutter_overlay_window'
-version '1.0'
+group = 'flutter.overlay.window.flutter_overlay_window'
+version = '1.0'
 
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-
-    dependencies {
-        classpath 'com.android.tools.build:gradle:7.3.0'
-    }
-}
+// No buildscript classpath: the host app's settings.gradle.kts plugins block
+// supplies the Android Gradle Plugin (com.android.library ships in the same
+// artifact as com.android.application).
 
 rootProject.allprojects {
     repositories {
@@ -22,18 +15,17 @@ rootProject.allprojects {
 apply plugin: 'com.android.library'
 
 android {
-    if (project.android.hasProperty("namespace")) {
-        namespace 'flutter.overlay.window.flutter_overlay_window'
-    }
+    namespace = 'flutter.overlay.window.flutter_overlay_window'
 
-    compileSdk 34
+    // Keep in step with the app: flutter.compileSdkVersion, Java 17, minSdk 26.
+    compileSdk = 36
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     defaultConfig {
-        minSdkVersion 16
+        minSdk = 26
     }
 }

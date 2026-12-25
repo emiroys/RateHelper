@@ -8,10 +8,10 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../crash_logger.dart';
 import '../env.dart';
+import '../external_url.dart';
 import 'apk_install_check.dart';
 import 'github_access.dart';
 import 'github_http.dart';
@@ -236,21 +236,63 @@ class UpdateService {
     'api.github.com',
   };
 
-  /// Release assets we know how to install, most specific first. The driver's
-  /// device is arm64, but a fat APK still installs correctly, so a manifest
-  /// that only ships `app-release.apk` keeps working.
-  static const List<String> _apkAssetPreference = [
-    'app-arm64-v8a-release.apk',
+  /// Split-per-ABI flavours `flutter build apk --split-per-abi` produces.
+  static const List<String> _splitAbis = ['arm64-v8a', 'armeabi-v7a', 'x86_64'];
+
+  /// Every release asset name the updater will ever download.
+  static final Set<String> _knownApkAssets = {
+    for (final abi in _splitAbis) 'app-$abi-release.apk',
     'app-universal-release.apk',
     'app-release.apk',
-  ];
+  };
 
-  /// Per-ABI keys understood inside the manifest's optional `apk_urls` map.
-  static const List<String> _abiPreference = [
-    'arm64-v8a',
-    'universal',
-    'armeabi-v7a',
-  ];
+  /// Assumed when the platform cannot say (tests, a missing channel): the
+  /// fleet's phones are arm64.
+  static const String _defaultAbi = 'arm64-v8a';
+
+  String? _primaryAbi;
+
+  @visibleForTesting
+  void resetPrimaryAbiForTest() => _primaryAbi = null;
+
+  /// The device's preferred split ABI. A split APK carries its ABI in the
+  /// versionCode (`abiIndex * 1000 + build`), so offering another flavour
+  /// than the installed one fails the downgrade check at install time —
+  /// e.g. an armeabi-v7a phone handed the arm64 APK, or an arm64 install
+  /// handed the universal one.
+  Future<String> _devicePrimaryAbi() async {
+    final cached = _primaryAbi;
+    if (cached != null) return cached;
+    var resolved = _defaultAbi;
+    try {
+      final abis = await _systemChannel.invokeListMethod<String>(
+        'supportedAbis',
+      );
+      for (final abi in abis ?? const <String>[]) {
+        if (_splitAbis.contains(abi)) {
+          resolved = abi;
+          break;
+        }
+      }
+    } catch (_) {}
+    return _primaryAbi = resolved;
+  }
+
+  /// Release assets to look for, most specific first: the device's own split
+  /// flavour, then a fat APK, which installs everywhere.
+  Future<List<String>> _apkAssetPreference() async {
+    final abi = await _devicePrimaryAbi();
+    return [
+      'app-$abi-release.apk',
+      'app-universal-release.apk',
+      'app-release.apk',
+    ];
+  }
+
+  /// Keys to read from the manifest's optional `apk_urls` map, in order.
+  Future<List<String>> _abiPreference() async {
+    return [await _devicePrimaryAbi(), 'universal'];
+  }
 
   /// No idle gap this long in the APK body: a stalled mobile connection
   /// otherwise hung the download (and its Cancel button) forever.
@@ -574,6 +616,9 @@ class UpdateService {
       <String, dynamic>{'path': file.path},
     );
     if (code != 'launched') {
+      // `abi_mismatch`: same app and signer, but another split-ABI flavour
+      // than the installed one. [_apkAssetPreference] should never pick
+      // such an asset; logged separately so a bad manifest is easy to spot.
       await _logFailure('install: ${code ?? 'rejected'}');
       return false;
     }
@@ -823,23 +868,11 @@ class UpdateService {
   /// stalls before the install hand-off, so it is no longer the default.
   Future<bool> launchDownload(UpdateInfo info) async {
     if (!_isTrustedApkUrl(info.apkUrl)) return false;
-    try {
-      return await launchUrl(
-        info.apkUrl,
-        mode: LaunchMode.externalApplication,
-      );
-    } catch (_) {
-      // Last resort: no browser resolved the intent. Let the caller surface
-      // the release page instead of dying on an unhandled PlatformException.
-      try {
-        return await launchUrl(
-          Uri.parse('https://github.com/$_repoSlug/releases/latest'),
-          mode: LaunchMode.externalApplication,
-        );
-      } catch (_) {
-        return false;
-      }
-    }
+    // Through the native https allowlist (ExternalUrl), the same path every
+    // other outbound link takes; url_launcher was only ever used here.
+    if (await ExternalUrl.open(info.apkUrl.toString())) return true;
+    // Last resort: no browser resolved the intent. Offer the release page.
+    return ExternalUrl.open('https://github.com/$_repoSlug/releases/latest');
   }
 
   /// Records that the driver saw a prompt, starting the [_promptCooldown].
@@ -918,7 +951,7 @@ class UpdateService {
       throw const UpdateFetchException(UpdateFailure.invalidManifest);
     }
 
-    final apkUrl = _pickApkUrl(json);
+    final apkUrl = await _pickApkUrl(json);
     if (apkUrl == null) {
       await _logFailure('manifest "apk_url" failed the allowlist');
       throw const UpdateFetchException(UpdateFailure.invalidManifest);
@@ -962,8 +995,8 @@ class UpdateService {
     }
 
     // Walk our preference list rather than the response order, so a release
-    // carrying both per-ABI and fat APKs still yields the arm64 one.
-    for (final wanted in _apkAssetPreference) {
+    // carrying both per-ABI and fat APKs still yields this device's one.
+    for (final wanted in await _apkAssetPreference()) {
       for (final asset in assets) {
         if (asset is! Map) continue;
         if (asset['name']?.toString().trim() != wanted) continue;
@@ -1095,10 +1128,10 @@ class UpdateService {
   // -------------------------------------------------------------- manifest
 
   /// Prefers the per-ABI map when present, else the flat `apk_url`.
-  Uri? _pickApkUrl(Map<String, dynamic> json) {
+  Future<Uri?> _pickApkUrl(Map<String, dynamic> json) async {
     final perAbi = json['apk_urls'];
     if (perAbi is Map) {
-      for (final abi in _abiPreference) {
+      for (final abi in await _abiPreference()) {
         final candidate = _sanitizeApkUrl(perAbi[abi]?.toString());
         if (candidate != null) return candidate;
       }
@@ -1147,7 +1180,7 @@ class UpdateService {
     }
 
     final fileName = segments.last;
-    if (!_apkAssetPreference.contains(fileName)) return null;
+    if (!_knownApkAssets.contains(fileName)) return null;
 
     return uri;
   }

@@ -1,16 +1,18 @@
-# GitHub Release Checklist — RateHelper v5.1.0 (OTA)
+# GitHub Release Checklist — RateHelper v5.1.1 (OTA)
 
 **Türkçe adım adım rehber:** [`YAYIN_TR.md`](YAYIN_TR.md)
 
 **OTA manifest şablonu:** [`update.json`](update.json)
 
-**Driver notes:** [`RELEASE_NOTES_v5.1.0_PL.md`](RELEASE_NOTES_v5.1.0_PL.md) (PL/TR/EN)
+**Driver notes:** [`RELEASE_NOTES_v5.1.1_PL.md`](RELEASE_NOTES_v5.1.1_PL.md) (PL/TR/EN)
 
 Use this every time you ship a new version. Misaligned `pubspec`, Gist, and GitHub Release tag is the #1 cause of false update prompts or silent “already up to date”.
 
 **Publish order:** Worker → final checks → signed APK → GitHub Release → verify asset URL → Gist **last**.
 
-## 0. Deploy the Cloudflare Worker first
+## 0. Cloudflare Worker (no change required for v5.1.1)
+
+> **v5.1.1 note:** If the v5.1.0 Worker is already live, skip this section — v5.1.1 requires no backend changes. Follow the steps below only if upgrading from a pre-v5.1.0 Worker.
 
 The fuel-price and survey endpoints must exist before v5.1.0 users update; otherwise fuel submissions and survey answers stay queued locally.
 
@@ -30,11 +32,11 @@ The fuel-price and survey endpoints must exist before v5.1.0 users update; other
 Example:
 
 ```yaml
-version: 5.1.0+10
+version: 5.1.1+11
 ```
 
-- Before `+` → Gist `"latest"` (e.g. `"5.1.0"`).
-- After `+` → Gist `"build"` (e.g. `10`) — **not** the arm64 `versionCode` (`2010`).
+- Before `+` → Gist `"latest"` (e.g. `"5.1.1"`).
+- After `+` → Gist `"build"` (e.g. `11`) — **not** the arm64 `versionCode` (`2011`).
 - `dart_defines.json` must be present and contain `ORLEN_API_URL` for fuel prices/submissions; never print or stage it.
 
 Rebuild after every bump.
@@ -59,11 +61,11 @@ Archive `symbols/` for this build.
 ## 3. Create GitHub Release
 
 1. https://github.com/emiroys/ratehelper/releases → **Draft a new release**
-2. **Tag:** `v5.1.0` (match semver; `v` prefix OK)
-3. **Title:** `RateHelper v5.1.0`
-4. **Description:** paste the Polish driver notes from [`RELEASE_NOTES_v5.1.0_PL.md`](RELEASE_NOTES_v5.1.0_PL.md)
+2. **Tag:** `v5.1.1` (match semver; `v` prefix OK)
+3. **Title:** `RateHelper v5.1.1`
+4. **Description:** paste the Polish driver notes from [`RELEASE_NOTES_v5.1.1_PL.md`](RELEASE_NOTES_v5.1.1_PL.md)
 5. **Status:** **Published** — drafts do not serve download URLs
-6. Upload asset named exactly:
+6. Upload asset named exactly (optional additional split APKs: `app-armeabi-v7a-release.apk`, `app-x86_64-release.apk`):
 
 | Required filename |
 |---|
@@ -74,7 +76,7 @@ Case-sensitive. No zip wrapper.
 Verify link shape:
 
 ```
-https://github.com/emiroys/ratehelper/releases/download/v5.1.0/app-arm64-v8a-release.apk
+https://github.com/emiroys/ratehelper/releases/download/v5.1.1/app-arm64-v8a-release.apk
 ```
 
 `curl -I` → **200**, `Content-Type: application/vnd.android.package-archive`
@@ -85,9 +87,9 @@ Copy from [`release/update.json`](update.json), remove the local-only `_local_pe
 
 ```json
 {
-  "latest": "5.1.0",
-  "build": 10,
-  "apk_url": "https://github.com/emiroys/ratehelper/releases/download/v5.1.0/app-arm64-v8a-release.apk",
+  "latest": "5.1.1",
+  "build": 11,
+  "apk_url": "https://github.com/emiroys/ratehelper/releases/download/v5.1.1/app-arm64-v8a-release.apk",
   "mandatory": false,
   "notes_tr": "...",
   "notes_pl": "...",
@@ -102,7 +104,7 @@ Copy from [`release/update.json`](update.json), remove the local-only `_local_pe
 | `"latest"` = pubspec version name | Numeric semver compare |
 | `"build"` = pubspec build number (after `+`) | Hotfix same version name with higher build |
 | `"apk_url"` tag matches published release | Wrong tag → 404 or wrong binary |
-| **`latest` matches APK being served** | `latest: 5.1.0` + `v5.0.4` APK → infinite update loop |
+| **`latest` matches APK being served** | `latest: 5.1.1` + `v5.1.0` APK → infinite update loop |
 | Asset name exactly `app-arm64-v8a-release.apk` | Allowlist rejects other names |
 | `"apk_sha256"` optional | If present, lowercase hex SHA-256 of the APK bytes. If absent, the app skips the check and still installs |
 | Gist updated **after** the release URL returns 200 | Never advertise an APK that does not exist yet |
@@ -116,7 +118,7 @@ Copy from [`release/update.json`](update.json), remove the local-only `_local_pe
 1. Cold start → update dialog (or use manual **Ayarlar → Güncellemeleri denetle**)
 2. Grant **Install unknown apps** for RateHelper if prompted
 3. Tap update → in-app progress bar → Android installer opens
-4. Confirm install → footer shows `v5.1.0`
+4. Confirm install → footer shows `v5.1.1`
 5. Existing data survives: counters, weekly archive, earnings, settings
 6. Onboarding/survey order: a fresh install sees the five-step wizard → survey → home; an existing install sees onboarding skipped and survey once → home
 7. Manual check again → **“Masz najnowszą wersję”** / equivalent
@@ -143,7 +145,7 @@ Copy from [`release/update.json`](update.json), remove the local-only `_local_pe
 
 ## 6. First-time OTA bootstrap
 
-Users on APK **without** OTA code must install **one manual** v5.0.1+ build (Samsung Internet / Files). After that, all future updates can flow through in-app OTA (current line: **v5.1.0+10**).
+Users on APK **without** OTA code must install **one manual** v5.0.1+ build (Samsung Internet / Files). After that, all future updates can flow through in-app OTA (current line: **v5.1.1+11**).
 
 **Do not** point Gist `apk_url` at an older release while testing a higher `latest` — you will reinstall old code and lose OTA.
 
@@ -163,6 +165,6 @@ Users on APK **without** OTA code must install **one manual** v5.0.1+ build (Sam
 ## Related docs
 
 - **Publish (TR):** [`YAYIN_TR.md`](YAYIN_TR.md)
-- **v5.1.0 maintainer changelog:** [`CHANGELOG_v5.1.0.md`](CHANGELOG_v5.1.0.md)
+- **v5.1.1 maintainer changelog:** [`CHANGELOG_v5.1.1.md`](CHANGELOG_v5.1.1.md)
 - **Manifest + release notes text:** [`update.json`](update.json)
 - Architecture: [`../README.md`](../README.md) §7 OTA flow
