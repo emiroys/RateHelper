@@ -1,6 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../earnings_models.dart';
+import '../earnings_store.dart';
 import '../services/backup_service.dart';
 
 /// The current week's fuel receipts inside the earnings history, the same
@@ -63,8 +64,6 @@ abstract final class FuelReceiptStore {
     return count;
   }
 
-  static List<WeekEarning> _decode(SharedPreferences prefs) => decodeEarnings(
-    prefs.getString(kEarningsHistoryKey),
-    onCorrupt: (raw) => prefs.setString(kEarningsCorruptBackupKey, raw),
-  );
+  static List<WeekEarning> _decode(SharedPreferences prefs) =>
+      EarningsStore.decode(prefs);
 }

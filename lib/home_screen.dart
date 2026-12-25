@@ -125,10 +125,24 @@ int? maxAdditionalCancellations({
   // card; the caller renders nothing for null.
   if (completedTrips == 0) return null;
   if ((currentCancellations / completedTrips) * 100 >= ceiling) return -1;
+  if (ceiling >= 100) return 99999;
 
-  int n = 0;
-  while (((currentCancellations + n + 1) / (completedTrips + n + 1)) * 100 <
-      ceiling) {
+  bool fits(int extra) =>
+      ((currentCancellations + extra) / (completedTrips + extra)) * 100 <
+      ceiling;
+
+  // Closed form of the old one-at-a-time loop (it ran on every rebuild):
+  // (k + n) / (c + n) < p  ⇔  n < (p·c − k) / (1 − p). The two nudges below
+  // keep the exact floating-point boundary the loop used.
+  final p = ceiling / 100;
+  var n = math.max(
+    0,
+    ((p * completedTrips - currentCancellations) / (1 - p)).ceil() - 1,
+  );
+  while (n > 0 && !fits(n)) {
+    n--;
+  }
+  while (fits(n + 1)) {
     n++;
   }
   return n;
@@ -427,17 +441,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
             ),
-            title: const Text(
-              'Güvenlik Uyarısı',
-              style: TextStyle(
+            title: Text(
+              S.signatureWarningTitle,
+              style: const TextStyle(
                 fontFamily: AppFonts.dmSans,
                 color: Colors.white,
                 fontWeight: FontWeight.w900,
               ),
             ),
-            content: const Text(
-              'Bu uygulama değiştirilmiş. Güvenliğiniz için kapatılıyor.',
-              style: TextStyle(
+            content: Text(
+              S.signatureWarningBody,
+              style: const TextStyle(
                 fontFamily: AppFonts.dmSans,
                 color: AppColors.mutedText,
                 height: 1.4,
@@ -776,6 +790,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (mounted) {
           setState(() {
             _selectedGoal = loadedGoal;
+            _autoCompleteTrips = prefs.getBool(_keyAutoComplete) ?? false;
+            _steeringWheelEnabled = prefs.getBool(_keySteeringWheel) ?? false;
             _keepScreenOn = prefs.getBool(_keyKeepScreenOn) ?? false;
             _pillOrientation = PillOrientation.fromPrefs(prefs);
             _showOverlayCancelButton =
@@ -1150,72 +1166,69 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     required int currentValue,
     required void Function(int value) onSave,
   }) async {
-    final controller = TextEditingController(text: '$currentValue');
-    final saved = await showDialog<bool>(
+    final parsed = await showDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.card,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          title,
-          style: const TextStyle(
-            fontFamily: AppFonts.dmSans,
-            color: Colors.white,
-            fontWeight: FontWeight.w900,
-          ),
-        ),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          autofocus: true,
-          style: const TextStyle(
-            fontFamily: AppFonts.dmSans,
-            color: Colors.white,
-            fontSize: 24,
-            fontWeight: FontWeight.w700,
-          ),
-          decoration: InputDecoration(
-            filled: true,
-            fillColor: const Color(0x0AFFFFFF),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
+      builder: (ctx) => DialogTextControllerScope(
+        initialText: '$currentValue',
+        builder: (ctx, controller) => AlertDialog(
+          backgroundColor: AppColors.card,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text(
+            title,
+            style: const TextStyle(
+              fontFamily: AppFonts.dmSans,
+              color: Colors.white,
+              fontWeight: FontWeight.w900,
             ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(
-              S.cancel,
-              style: const TextStyle(
-                fontFamily: AppFonts.dmSans,
-                color: AppColors.mutedText,
+          content: TextField(
+            controller: controller,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            autofocus: true,
+            style: const TextStyle(
+              fontFamily: AppFonts.dmSans,
+              color: Colors.white,
+              fontSize: 24,
+              fontWeight: FontWeight.w700,
+            ),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: const Color(0x0AFFFFFF),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
               ),
             ),
           ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(
-              S.save,
-              style: const TextStyle(
-                fontFamily: AppFonts.dmSans,
-                color: _emerald,
-                fontWeight: FontWeight.w900,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(
+                S.cancel,
+                style: const TextStyle(
+                  fontFamily: AppFonts.dmSans,
+                  color: AppColors.mutedText,
+                ),
               ),
             ),
-          ),
-        ],
+            TextButton(
+              onPressed: () =>
+                  Navigator.of(ctx).pop(int.tryParse(controller.text.trim())),
+              child: Text(
+                S.save,
+                style: const TextStyle(
+                  fontFamily: AppFonts.dmSans,
+                  color: _emerald,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
-    if (saved != true || !mounted) {
-      controller.dispose();
-      return;
-    }
-    final parsed = int.tryParse(controller.text.trim());
-    controller.dispose();
-    if (parsed == null) return;
+    if (parsed == null || !mounted) return;
     onSave(parsed);
   }
 
@@ -1653,18 +1666,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       // Fallback when DocumentsUI is unavailable on the device: share the
       // portable JSON file via the Android system share sheet.
+      // The backup is unencrypted (earnings, driver name), so it lives in its
+      // own cache folder that is wiped before and after every share.
       try {
         final tempDir = await getTemporaryDirectory();
-        final file = File('${tempDir.path}${Platform.pathSeparator}$fileName');
-        await file.writeAsString(jsonContent, flush: true);
-        final res = await SharePlus.instance.share(
-          ShareParams(
-            files: [XFile(file.path, mimeType: 'application/json')],
-            subject: fileName,
-          ),
+        final shareDir = Directory(
+          '${tempDir.path}${Platform.pathSeparator}backup_share',
         );
-        if (res.status == ShareResultStatus.success) {
-          _showBackupSnackBar(messenger, S.backupSuccess);
+        if (await shareDir.exists()) {
+          await shareDir.delete(recursive: true);
+        }
+        await shareDir.create(recursive: true);
+        final file = File('${shareDir.path}${Platform.pathSeparator}$fileName');
+        try {
+          await file.writeAsString(jsonContent, flush: true);
+          final res = await SharePlus.instance.share(
+            ShareParams(
+              files: [XFile(file.path, mimeType: 'application/json')],
+              subject: fileName,
+            ),
+          );
+          if (res.status == ShareResultStatus.success) {
+            _showBackupSnackBar(messenger, S.backupSuccess);
+          }
+        } finally {
+          try {
+            if (await file.exists()) await file.delete();
+          } catch (_) {}
         }
       } catch (e, s) {
         loge('backup share fallback failed', name: 'home', error: e, stack: s);
@@ -1717,7 +1745,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       final ValidatedBackup validated;
       try {
-        validated = BackupService.validateBackupJson(
+        validated = await BackupService.validateBackupJsonInBackground(
           rawContent,
           now: _nowWarsaw(),
         );

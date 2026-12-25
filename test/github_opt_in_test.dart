@@ -85,7 +85,12 @@ void main() {
         {
           'title': 'Concert',
           'venue': 'Arena',
-          'date': '2026-10-20T18:00:00',
+          // Relative to now: the radar drops events that started more than
+          // two hours ago, so a fixed date turns into a time bomb.
+          'date': DateTime.now()
+              .add(const Duration(days: 2))
+              .toUtc()
+              .toIso8601String(),
           'surgeLevel': 'High',
         },
       ]),

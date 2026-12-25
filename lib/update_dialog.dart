@@ -71,6 +71,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   int _lastReportedBytes = 0;
   bool _cancelRequested = false;
 
+  /// Set after a failed download or install. A mandatory release normally
+  /// cannot be dismissed, but once updating has failed the driver must not be
+  /// locked out of the app by a broken or premature manifest.
+  bool _attemptFailed = false;
+
+  bool get _blocking => widget.info.mandatory && !_attemptFailed;
+
   bool get _busy =>
       _phase == _UpdatePhase.downloading || _phase == _UpdatePhase.installing;
 
@@ -137,8 +144,10 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         // keeps the dialog up so a cancelled install lands back here.
         if (!widget.info.mandatory) navigator.pop();
       case UpdateInstallResult.signatureMismatch:
+        setState(() => _attemptFailed = true);
         _showUpdateSnack(messenger, S.updateSignatureMismatch);
       case UpdateInstallResult.rejected:
+        setState(() => _attemptFailed = true);
         _showUpdateSnack(messenger, S.updateInstallBlocked);
     }
   }
@@ -150,7 +159,10 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     _showUpdateSnack(messenger, S.updateFellBackToBrowser);
     final launched = await UpdateService.instance.launchDownload(widget.info);
     if (!mounted) return;
-    setState(() => _phase = _UpdatePhase.idle);
+    setState(() {
+      _phase = _UpdatePhase.idle;
+      _attemptFailed = true;
+    });
 
     if (!launched) {
       _showUpdateSnack(messenger, S.updateLaunchFailed);
@@ -178,7 +190,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     final needsPermission = _phase == _UpdatePhase.permissionNeeded;
 
     return PopScope(
-      canPop: !info.mandatory && !_busy,
+      canPop: !_blocking && !_busy,
       child: Dialog(
         backgroundColor: AppColors.surface,
         insetPadding: const EdgeInsets.symmetric(horizontal: 24),
@@ -290,7 +302,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 onTap: _start,
               ),
       ),
-      if (!widget.info.mandatory) ...[
+      if (!_blocking) ...[
         const SizedBox(height: AppSpacing.sm + 4),
         Row(
           children: [

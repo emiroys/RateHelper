@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'earnings_models.dart';
+import 'models/weekly_archive_entry.dart' show kWeeklyCancelCeiling;
 
 enum AppLang { tr, en, pl }
 
@@ -23,6 +24,21 @@ class S {
   }
 
   static String get requests => _p('GELEN İSTEKLER', 'REQUESTS', 'ZLECENIA');
+  // "Radar" is the feature's name in all three languages; kept here so every
+  // visible label goes through S.
+  static String get radarTab => _p('Radar', 'Radar', 'Radar');
+  static String get signatureWarningTitle =>
+      _p('Güvenlik Uyarısı', 'Security warning', 'Ostrzeżenie bezpieczeństwa');
+  static String get signatureWarningBody => _p(
+    'Bu uygulama değiştirilmiş. Güvenliğiniz için kapatılıyor.',
+    'This app has been modified. It is closing for your safety.',
+    'Ta aplikacja została zmodyfikowana. Zamyka się dla Twojego bezpieczeństwa.',
+  );
+  static String get eventsRefreshFailed => _p(
+    'Etkinlikler güncellenemedi; son kayıtlı liste gösteriliyor.',
+    'Could not refresh events; showing the last saved list.',
+    'Nie udało się odświeżyć wydarzeń; pokazuję ostatnią zapisaną listę.',
+  );
   static String get trips => _p('YOLCULUKLAR', 'TRIPS', 'PRZEJAZDY');
   static String get settings => _p('AYARLAR', 'SETTINGS', 'USTAWIENIA');
   static String get settingsTitle => _p('Ayarlar', 'Settings', 'Ustawienia');
@@ -157,8 +173,8 @@ class S {
   static String get fuelThisWeek => _p('BU HAFTA', 'THIS WEEK', 'TEN TYDZIEŃ');
   static String fuelWeekSummary(int count, String total) => _p(
     '$count alım · $total PLN',
-    count == 1 ? '1 purchase · $total PLN' : '$count purchases · $total PLN',
-    '$count zakup(y) · $total PLN',
+    '$count ${_en(count, 'purchase', 'purchases')} · $total PLN',
+    '$count ${_pl(count, 'zakup', 'zakupy', 'zakupów')} · $total PLN',
   );
   static String fuelAddButton(String amount) =>
       _p('Ekle · $amount PLN', 'Add · $amount PLN', 'Dodaj · $amount PLN');
@@ -316,8 +332,12 @@ class S {
         : targetRate.toStringAsFixed(1);
     return _p(
       'Oranı %$targetStr üzerine çıkarmak için sıradaki $n isteği üst üste KABUL etmelisin.',
-      'To exceed $targetStr%, ACCEPT the next $n requests in a row.',
-      'Aby przekroczyć $targetStr%, zaakceptuj $n kolejnych zleceń z rzędu.',
+      n == 1
+          ? 'To exceed $targetStr%, ACCEPT the next request.'
+          : 'To exceed $targetStr%, ACCEPT the next $n requests in a row.',
+      n == 1
+          ? 'Aby przekroczyć $targetStr%, zaakceptuj następne zlecenie.'
+          : 'Aby przekroczyć $targetStr%, zaakceptuj $n ${_pl(n, 'kolejne zlecenie', 'kolejne zlecenia', 'kolejnych zleceń')} z rzędu.',
     );
   }
 
@@ -327,11 +347,16 @@ class S {
     'Bezpiecznie, ale blisko: seria odrzuceń może obniżyć stawkę poniżej wymogu.',
   );
 
-  static String maxAdditionalCancellations(int n) => _p(
-    'Bu haftaki %5 iptal sınırını aşmadan en fazla $n iptal daha hakkın var.',
-    'You can afford up to $n more cancellations without breaching the 5% limit.',
-    'Możesz anulować jeszcze maksymalnie $n razy, nie przekraczając limitu 5%.',
-  );
+  static String maxAdditionalCancellations(int n) {
+    // From the same constant the budget is computed with, so the text can
+    // never disagree with the number.
+    final limit = _pct(kWeeklyCancelCeiling);
+    return _p(
+      'Bu haftaki %$limit iptal sınırını aşmadan en fazla $n iptal daha hakkın var.',
+      'You can afford up to $n more ${_en(n, 'cancellation', 'cancellations')} without breaching the $limit% limit.',
+      'Możesz anulować jeszcze maksymalnie $n ${_pl(n, 'raz', 'razy', 'razy')}, nie przekraczając limitu $limit%.',
+    );
+  }
 
   static String get cancellationLimitExceeded => _p(
     'İptal oranın sınırın üzerinde, kademen risk altında.',
@@ -1131,7 +1156,7 @@ class S {
   );
   static String freeWeekRewardBadgeCount(int count) => _p(
     '🎉 Ücretsiz hafta hakkın var! ($count adet)',
-    '🎉 You earned free week(s)! ($count)',
+    '🎉 You earned ${_en(count, 'a free week', 'free weeks')}! ($count)',
     '🎉 Masz prawo do darmowego tygodnia! ($count)',
   );
   static String get adminCost =>
@@ -1249,7 +1274,8 @@ class S {
       _p('Ort. saatlik', 'Avg hourly', 'Śr. godzinowa');
   static String get totalOnlineHours =>
       _p('Toplam saat', 'Total hours', 'Suma godzin');
-  static String weekCountLabel(int n) => _p('$n hafta', '$n weeks', '$n tyg.');
+  static String weekCountLabel(int n) =>
+      _p('$n hafta', '$n ${_en(n, 'week', 'weeks')}', '$n tyg.');
   static String get weekCountStat => _p('Hafta sayısı', 'Weeks', 'Tygodnie');
 
   // Records (rekorlar)
@@ -1601,8 +1627,12 @@ class S {
   );
   static String radarDemandSubtitle(int count) => _p(
     'Önümüzdeki günlerde planlanan $count büyük etkinlik yolcu taleplerini ve çarpanları artıracaktır.',
-    '$count major scheduled events in the upcoming days will increase passenger demand and surge.',
-    'Zaplanowane na najbliższe dni $count duże wydarzenia zwiększą popyt pasażerów i mnożniki.',
+    count == 1
+        ? 'A major event scheduled in the upcoming days will increase passenger demand and surge.'
+        : '$count major scheduled events in the upcoming days will increase passenger demand and surge.',
+    count == 1
+        ? 'Zaplanowane na najbliższe dni duże wydarzenie zwiększy popyt pasażerów i mnożniki.'
+        : 'Zaplanowane na najbliższe dni ${_pl(count, '', '$count duże wydarzenia zwiększą', '$count dużych wydarzeń zwiększy')} popyt pasażerów i mnożniki.',
   );
   static String get surgeHigh =>
       _p('Yüksek Yoğunluk', 'High Intensity', 'Wysokie nasilenie');
@@ -1715,11 +1745,17 @@ class S {
   static String get restoreConfirmAction =>
       _p('Geri Yükle', 'Restore', 'Przywróć');
   static String restoreWeekCount(int count) =>
-      _p('$count hafta', '$count weeks', '$count tyg.');
-  static String restoreItemCount(int count) =>
-      _p('$count kayıt', '$count entries', '$count wpisów');
-  static String restoreReceiptCount(int count) =>
-      _p('$count fiş', '$count receipts', '$count paragonów');
+      _p('$count hafta', '$count ${_en(count, 'week', 'weeks')}', '$count tyg.');
+  static String restoreItemCount(int count) => _p(
+    '$count kayıt',
+    '$count ${_en(count, 'entry', 'entries')}',
+    '$count ${_pl(count, 'wpis', 'wpisy', 'wpisów')}',
+  );
+  static String restoreReceiptCount(int count) => _p(
+    '$count fiş',
+    '$count ${_en(count, 'receipt', 'receipts')}',
+    '$count ${_pl(count, 'paragon', 'paragony', 'paragonów')}',
+  );
   static String get backupSuccess => _p(
     'Yedek dosyası kaydedildi',
     'Backup file saved',
@@ -1992,6 +2028,24 @@ class S {
         ];
     }
   }
+
+  /// English plural: [one] for exactly 1, [other] otherwise.
+  static String _en(int n, String one, String other) => n == 1 ? one : other;
+
+  /// Polish plural: [one] for 1; [few] for 2–4, 22–24, … (but not 12–14);
+  /// [many] for everything else.
+  static String _pl(int n, String one, String few, String many) {
+    if (n == 1) return one;
+    final mod10 = n % 10;
+    final mod100 = n % 100;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+    return many;
+  }
+
+  /// A percentage without a trailing `.0`.
+  static String _pct(double value) => value == value.roundToDouble()
+      ? value.toStringAsFixed(0)
+      : value.toStringAsFixed(1);
 
   static String _p(String tr, String en, String pl) {
     switch (_lang) {

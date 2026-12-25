@@ -10,6 +10,7 @@ import 'app_text_styles.dart';
 import 'app_widgets.dart';
 import 'earnings_models.dart';
 import 'earnings_pdf_export.dart';
+import 'earnings_store.dart';
 import 'l10n.dart';
 import 'log.dart';
 import 'services/backup_service.dart';
@@ -236,6 +237,11 @@ String _formatPolishCurrency(double value) {
   return sb.toString();
 }
 
+/// Integer digits the money formatter lets through: matches the 999 999 PLN
+/// validator cap, so a typed 7th digit is refused at the keyboard instead of
+/// failing validation with a generic error.
+const int _kMaxMoneyIntegerDigits = 6;
+
 class PolishCurrencyInputFormatter extends LengthLimitingTextInputFormatter {
   PolishCurrencyInputFormatter() : super(7);
 
@@ -266,8 +272,8 @@ class PolishCurrencyInputFormatter extends LengthLimitingTextInputFormatter {
     if (decPart.length > 2) {
       decPart = decPart.substring(0, 2);
     }
-    if (intPart.length > 7) {
-      intPart = intPart.substring(0, 7);
+    if (intPart.length > _kMaxMoneyIntegerDigits) {
+      intPart = intPart.substring(0, _kMaxMoneyIntegerDigits);
     }
 
     if (intPart.isEmpty && sepIndex != -1) {
@@ -850,10 +856,9 @@ class _EarningsScreenState extends State<EarningsScreen> {
     final prefs = await _getPrefs();
     await prefs.reload();
     await BackupService.recoverPendingRestoreIfNeeded(prefs: prefs);
-    final entries = decodeEarnings(
-      prefs.getString(kEarningsHistoryKey),
-      onCorrupt: (raw) => prefs.setString(kEarningsCorruptBackupKey, raw),
-    )..sort((a, b) => b.weekStart.compareTo(a.weekStart));
+    final entries = EarningsStore.decode(prefs)
+      ..sort((a, b) => b.weekStart.compareTo(a.weekStart));
+    _knownStoredRaw = prefs.getString(kEarningsHistoryKey);
     if (!mounted) return;
     if (entries.isNotEmpty) {
       final latest = entries.first.weekStart;
@@ -869,6 +874,16 @@ class _EarningsScreenState extends State<EarningsScreen> {
       final backfill = calculateLifetimeTrips(entries);
       await prefs.setInt(kLifetimeTripsKey, backfill);
       await prefs.setBool(kLifetimeTripsBackfilledKey, true);
+    }
+    // Per-week bookkeeping arrived after the odometer: the weeks on screen
+    // are already in the total, so seed the map with them as counted.
+    if (!prefs.containsKey(kLifetimeTripsCountedKey)) {
+      await prefs.setString(
+        kLifetimeTripsCountedKey,
+        encodeLifetimeCounted({
+          for (final e in entries) lifetimeWeekKey(e.weekStart): e.driverTripCount,
+        }),
+      );
     }
     _cachedLifetimeTrips = prefs.getInt(kLifetimeTripsKey) ?? 0;
 
@@ -963,18 +978,53 @@ class _EarningsScreenState extends State<EarningsScreen> {
         .toList();
   }
 
+  /// The history as this screen last read or wrote it, to tell whether
+  /// another writer changed it since.
+  String? _knownStoredRaw;
+
   Future<void> _persist() async {
     final prefs = await _getPrefs();
-    await prefs.setString(kEarningsHistoryKey, encodeEarnings(_entries));
+    await prefs.reload();
+    final storedRaw = prefs.getString(kEarningsHistoryKey);
+    // Also when the history was empty at load: the Fuel screen may have
+    // created the first week since (decodeEarnings(null) is just []).
+    if (storedRaw != _knownStoredRaw) {
+      final merged = EarningsStore.mergeExternalReceipts(
+        current: _entries,
+        known: decodeEarnings(_knownStoredRaw),
+        stored: decodeEarnings(storedRaw),
+      )..sort((a, b) => b.weekStart.compareTo(a.weekStart));
+      if (mounted) {
+        setState(() => _setEntries(merged));
+      } else {
+        _entries = merged;
+      }
+    }
+    final encoded = encodeEarnings(_entries);
+    await prefs.setString(kEarningsHistoryKey, encoded);
+    _knownStoredRaw = encoded;
   }
 
-  /// Atomically increments the persisted lifetime trip odometer by [delta]
-  /// and updates the in-memory cache.
-  Future<void> _incrementLifetimeTrips(int delta) async {
-    if (delta <= 0) return;
+  /// Moves the persisted lifetime odometer by what saving [week] changed
+  /// relative to what was already counted for that week. Edits can lower it;
+  /// deleting a week does not, so re-adding it later is not counted twice.
+  Future<void> _recordWeekTrips(WeekEarning week) async {
     final prefs = await _getPrefs();
+    final counted = decodeLifetimeCounted(
+      prefs.getString(kLifetimeTripsCountedKey),
+    );
+    final delta = lifetimeTripsDelta(
+      counted,
+      week.weekStart,
+      week.driverTripCount,
+    );
+    await prefs.setString(
+      kLifetimeTripsCountedKey,
+      encodeLifetimeCounted(counted),
+    );
+    if (delta == 0) return;
     final current = prefs.getInt(kLifetimeTripsKey) ?? 0;
-    final next = current + delta;
+    final next = math.max(0, current + delta);
     await prefs.setInt(kLifetimeTripsKey, next);
     if (mounted) {
       setState(() => _cachedLifetimeTrips = next);
@@ -1036,14 +1086,11 @@ class _EarningsScreenState extends State<EarningsScreen> {
   }
 
   Future<void> _editLifetimeTrips() async {
-    final controller = TextEditingController(
-      text: _cachedLifetimeTrips.toString(),
-    );
-    int? newCount;
-    try {
-      newCount = await showDialog<int>(
-        context: context,
-        builder: (context) => AlertDialog(
+    final newCount = await showDialog<int>(
+      context: context,
+      builder: (context) => DialogTextControllerScope(
+        initialText: _cachedLifetimeTrips.toString(),
+        builder: (context, controller) => AlertDialog(
           backgroundColor: AppColors.elevated,
           title: Text(
             S.editLifetimeTripsTitle,
@@ -1123,15 +1170,13 @@ class _EarningsScreenState extends State<EarningsScreen> {
             ),
           ],
         ),
-      );
-    } finally {
-      controller.dispose();
-    }
+      ),
+    );
     if (newCount != null) {
       final prefs = await _getPrefs();
       await prefs.setInt(kLifetimeTripsKey, newCount);
       if (mounted) {
-        setState(() => _cachedLifetimeTrips = newCount!);
+        setState(() => _cachedLifetimeTrips = newCount);
       }
     }
   }
@@ -1178,8 +1223,6 @@ class _EarningsScreenState extends State<EarningsScreen> {
       ),
     );
     if (result == null) return;
-    final oldTrips = existing?.driverTripCount ?? 0;
-    final tripDelta = result.driverTripCount - oldTrips;
     setState(() {
       final next = [..._entries]
         ..removeWhere(
@@ -1190,9 +1233,7 @@ class _EarningsScreenState extends State<EarningsScreen> {
       _setEntries(next);
     });
     await _persist();
-    if (tripDelta > 0) {
-      await _incrementLifetimeTrips(tripDelta);
-    }
+    await _recordWeekTrips(result);
   }
 
   Future<void> _deleteEntry(WeekEarning entry) async {
@@ -1379,13 +1420,29 @@ class _EarningsScreenState extends State<EarningsScreen> {
           label: S.undo,
           textColor: _gold,
           onPressed: () async {
+            // The SnackBar outlives the screen by up to four seconds.
+            if (!mounted) return;
+            final receipt = deletedReceipt!;
+            // Put back only the receipt, into the week as it is *now*:
+            // restoring the old snapshot of the whole week undid any edit
+            // made to it while the SnackBar was up.
+            final index = _entries.indexWhere(
+              (e) =>
+                  e.id == entry.id || isSameDate(e.weekStart, entry.weekStart),
+            );
+            final base = index >= 0 ? _entries[index] : nextEntry;
+            if (base.fuelReceipts.any((r) => r.id == receipt.id)) return;
+            final restored = base.copyWith(
+              fuelReceipts: capFuelReceipts([...base.fuelReceipts, receipt]
+                ..sort((a, b) => a.timestamp.compareTo(b.timestamp))),
+            );
             final restoredList = [..._entries]
               ..removeWhere(
                 (e) =>
-                    e.id == entry.id ||
-                    isSameDate(e.weekStart, entry.weekStart),
+                    e.id == restored.id ||
+                    isSameDate(e.weekStart, restored.weekStart),
               )
-              ..add(entry)
+              ..add(restored)
               ..sort((a, b) => b.weekStart.compareTo(a.weekStart));
             setState(() => _setEntries(restoredList));
             await _persist();
@@ -1495,11 +1552,11 @@ class _EarningsScreenState extends State<EarningsScreen> {
   /// callers proceed with an empty name, which the PDF header renders as a
   /// generic placeholder).
   Future<String?> _editDriverName() async {
-    final controller = TextEditingController(text: _driverName);
-    try {
-      final result = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => DialogTextControllerScope(
+        initialText: _driverName,
+        builder: (ctx, controller) => AlertDialog(
           backgroundColor: _cardColor,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Text(
@@ -1549,16 +1606,14 @@ class _EarningsScreenState extends State<EarningsScreen> {
             ),
           ],
         ),
-      );
-      if (result == null) return null;
+      ),
+    );
+    if (result == null) return null;
 
-      final prefs = await _getPrefs();
-      await prefs.setString(kDriverNameKey, result);
-      if (mounted) setState(() => _driverName = result);
-      return result;
-    } finally {
-      controller.dispose();
-    }
+    final prefs = await _getPrefs();
+    await prefs.setString(kDriverNameKey, result);
+    if (mounted) setState(() => _driverName = result);
+    return result;
   }
 
   /// Prompts for a range (Bu Ay / Bu Yıl / Tüm Zamanlar), then builds and
@@ -4293,6 +4348,8 @@ class _EarningsFormScreenState extends State<_EarningsFormScreen> {
                       S.hoursShort,
                       integer: true,
                       dense: true,
+                      // A week has 168 hours.
+                      maxVal: 168,
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -4302,6 +4359,7 @@ class _EarningsFormScreenState extends State<_EarningsFormScreen> {
                       S.minutesShort,
                       integer: true,
                       dense: true,
+                      maxVal: 59,
                     ),
                   ),
                 ],

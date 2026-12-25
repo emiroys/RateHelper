@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'services/worker_http.dart';
+
 /// Result of one POST /survey attempt.
 enum SurveySubmitOutcome {
   /// The Worker stored a new response.
@@ -61,10 +63,19 @@ class HttpSurveyApi implements SurveyApi {
     try {
       final request = await client.postUrl(_endpoint).timeout(_timeout);
       request.headers.contentType = ContentType.json;
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      WorkerHttp.tag(request);
       request.write(jsonEncode(payload));
       final response = await request.close().timeout(_timeout);
-      await _drainResponse(response);
+      final body = await WorkerHttp.readCapped(
+        response,
+        maxBytes: _maxResponseBytes,
+        timeout: _timeout,
+      );
+      // The Worker answers a repeat installation id with
+      // `200 {"status":"duplicate"}`; 409 is kept for older Workers.
+      if (response.statusCode == HttpStatus.ok && _isDuplicateBody(body)) {
+        return SurveySubmitOutcome.duplicate;
+      }
       return switch (response.statusCode) {
         HttpStatus.ok ||
         HttpStatus.created ||
@@ -83,13 +94,12 @@ class HttpSurveyApi implements SurveyApi {
     }
   }
 
-  static Future<void> _drainResponse(HttpClientResponse response) async {
-    var read = 0;
-    await for (final chunk in response.timeout(_timeout)) {
-      read += chunk.length;
-      if (read > _maxResponseBytes) {
-        throw const HttpException('Response too large');
-      }
+  static bool _isDuplicateBody(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map && decoded['status'] == 'duplicate';
+    } catch (_) {
+      return false;
     }
   }
 }

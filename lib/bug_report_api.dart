@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'services/worker_http.dart';
+
 const int maxBugScreenshotBytes = 5 * 1024 * 1024;
 
 enum BugReportSubmitOutcome {
@@ -178,7 +180,7 @@ class HttpBugReportApi implements BugReportApi {
       ..userAgent = 'RateHelper';
     try {
       final request = await client.postUrl(_endpoint).timeout(_timeout);
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      WorkerHttp.tag(request);
       request.headers.contentType = ContentType(
         'multipart',
         'form-data',

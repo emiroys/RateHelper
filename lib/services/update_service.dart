@@ -252,6 +252,10 @@ class UpdateService {
     'armeabi-v7a',
   ];
 
+  /// No idle gap this long in the APK body: a stalled mobile connection
+  /// otherwise hung the download (and its Cancel button) forever.
+  static const Duration _downloadIdleTimeout = Duration(seconds: 30);
+
   static const String _keySkippedVersion = 'update_skipped_version';
   static const String _keyLastPromptMs = 'update_last_prompt_ms';
 
@@ -469,6 +473,15 @@ class UpdateService {
     );
 
     final client = GithubHttp.open();
+    // Cancel used to be noticed only when the next chunk arrived, so on a
+    // stalled connection it did nothing. Closing the client ends the stream
+    // right away; the catch below then reports it as a cancel, not a failure.
+    Timer? cancelWatch;
+    if (isCancelled != null) {
+      cancelWatch = Timer.periodic(const Duration(milliseconds: 300), (_) {
+        if (isCancelled()) client.close(force: true);
+      });
+    }
     try {
       client.connectionTimeout = _connectTimeout;
 
@@ -483,7 +496,7 @@ class UpdateService {
       }
 
       final write = await consumeApkDownload(
-        bytes: response,
+        bytes: response.timeout(_downloadIdleTimeout),
         file: file,
         contentLength: declared > 0 ? declared : null,
         onProgress: onProgress,
@@ -497,10 +510,13 @@ class UpdateService {
       }
       return DownloadedApk(file: file, sha256: write.sha256);
     } catch (e) {
-      await _logFailure('download: ${e.runtimeType}');
+      if (!(isCancelled?.call() ?? false)) {
+        await _logFailure('download: ${e.runtimeType}');
+      }
       await _deleteQuietly(file);
       return null;
     } finally {
+      cancelWatch?.cancel();
       client.close(force: true);
     }
   }
@@ -892,6 +908,13 @@ class UpdateService {
     final latest = json['latest']?.toString().trim();
     if (latest == null || latest.isEmpty) {
       await _logFailure('manifest has no usable "latest" field');
+      throw const UpdateFetchException(UpdateFailure.invalidManifest);
+    }
+
+    // A prerelease suffix (`5.1.0-beta.2`) would parse as the final 5.1.0
+    // and be offered as that release. Only final versions are installable.
+    if (latest.split('+').first.contains('-')) {
+      await _logFailure('manifest "latest" is a prerelease');
       throw const UpdateFetchException(UpdateFailure.invalidManifest);
     }
 

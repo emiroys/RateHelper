@@ -384,15 +384,39 @@ class _FuelStationsTabState extends State<FuelStationsTab>
     });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final views = sortStations(
+  // sortStations walks every station (distance + price lookups); it only
+  // needs to rerun when one of its inputs changes, not on every rebuild.
+  List<StationView>? _views;
+  Object? _viewsStations;
+  Object? _viewsBook;
+  FuelSort? _viewsSort;
+  Object? _viewsPosition;
+
+  List<StationView> _sortedViews() {
+    final cached = _views;
+    if (cached != null &&
+        identical(_viewsStations, widget.stations) &&
+        identical(_viewsBook, _book) &&
+        _viewsSort == _sort &&
+        identical(_viewsPosition, _position)) {
+      return cached;
+    }
+    _viewsStations = widget.stations;
+    _viewsBook = _book;
+    _viewsSort = _sort;
+    _viewsPosition = _position;
+    return _views = sortStations(
       stations: widget.stations,
       prices: _book,
       sort: _sort,
       position: _position,
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final views = _sortedViews();
     final now = widget.now();
     final first = views.isEmpty ? null : views.first;
     final hasHero =

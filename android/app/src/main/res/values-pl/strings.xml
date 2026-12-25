@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">RateHelper wykrywa w tle naciśnięcia przycisków multimedialnych, dzięki czemu przytrzymując (800 ms) przycisk Multimedia / Następny utwór na kierownicy, możesz bezpiecznie liczyć przyjęte i odrzucone kursy. Krótkie naciśnięcia nadal obsługuje Twój odtwarzacz muzyki (Spotify, YouTube Music itp.).</string>
+</resources>

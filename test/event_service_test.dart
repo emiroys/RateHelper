@@ -1,9 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rate_helper/l10n.dart';
 import 'package:rate_helper/services/event_service.dart';
+import 'package:rate_helper/warsaw_time.dart';
 
 void main() {
-  final now = DateTime(2026, 10, 14, 12);
+  // Event times are Warsaw wall-clock; anchor the clock the same way so the
+  // 365-day boundaries hold on a test host in any zone.
+  final now = parseWarsawDateTime('2026-10-14T12:00:00')!;
 
   Map<String, Object?> event({
     Object? title = 'Concert',
@@ -36,7 +39,7 @@ void main() {
       expect(parsed.single.title, 'A' * EventService.maxTitleChars);
       expect(parsed.single.venue, 'B' * EventService.maxVenueChars);
       expect(parsed.single.surgeLevel, 'High');
-      expect(parsed.single.date, DateTime.parse('2026-10-20T18:00:00'));
+      expect(parsed.single.date, parseWarsawDateTime('2026-10-20T18:00:00'));
     });
 
     test('skips malformed items and still returns the valid ones', () {

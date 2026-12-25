@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rate_helper/earnings_models.dart';
 import 'package:rate_helper/earnings_pdf_export.dart';
 import 'package:rate_helper/earnings_screen.dart';
+import 'package:rate_helper/earnings_store.dart';
 import 'package:rate_helper/l10n.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -60,27 +61,30 @@ void main() {
       expect(SETTLEMENT_FEE_RATE, 0.043125);
     });
 
-    test('settlementFee = netIncome * 0.043125 = 215.62', () {
-      expect(buildWeek().settlementFee, closeTo(215.62, 0.001));
+    // 5000 × 4.3125% is exactly 215.625, a true tie that rounds half up.
+    // (Binary doubles land a hair below it, which used to yield 215.62.)
+    test('settlementFee = netIncome * 0.043125 = 215.63', () {
+      expect(buildWeek().settlementFee, closeTo(215.63, 0.001));
     });
   });
 
   group('net profit', () {
-    test('netIncome - fuel - vat - rental - settlementFee = 3215.32', () {
-      // 5000 - 269.06(fuel) - 600(vat) - 700(rental) - 215.62(settlement) = 3215.32
-      expect(buildWeek().netProfit, closeTo(3215.32, 0.001));
+    test('netIncome - fuel - vat - rental - settlementFee = 3215.31', () {
+      // 5000 - 269.06(fuel) - 600(vat) - 700(rental) - 215.63(settlement) = 3215.31
+      expect(buildWeek().netProfit, closeTo(3215.31, 0.001));
     });
 
     test('rental fallback when hasRentalDiscount is false', () {
       final w = buildWeek(hasRentalDiscount: false);
       expect(w.rentalFee, 900);
-      expect(w.netProfit, closeTo(3015.32, 0.001));
+      expect(w.netProfit, closeTo(3015.31, 0.001));
     });
   });
 
   group('bank deposit vs cash in hand', () {
-    test('bankDeposit = netProfit - cashReceived = 2817.32', () {
-      expect(buildWeek().bankDeposit, closeTo(2817.32, 0.001));
+    test('bankDeposit = netProfit - cashReceived = 2817.31', () {
+      // 3215.31 (net profit) - 398 (cash) = 2817.31
+      expect(buildWeek().bankDeposit, closeTo(2817.31, 0.001));
     });
 
     test('cashInHand equals the cash received', () {
@@ -122,6 +126,109 @@ void main() {
     });
   });
 
+  group('EarningsStore.mergeExternalReceipts and quarantine', () {
+    WeekEarning week(DateTime start, List<FuelReceipt> receipts) => WeekEarning(
+      id: 'w${start.day}',
+      weekStart: start,
+      weekEnd: weekEndForStart(start),
+      driverMode: DriverMode.solo,
+      netIncome: 1000,
+      cashReceived: 0,
+      onlineHours: 10,
+      driverTripCount: 50,
+      fuelReceipts: receipts,
+    );
+    FuelReceipt receipt(String id, double amount) => FuelReceipt(
+      id: id,
+      timestamp: DateTime(2026, 6, 30),
+      amountPaid: amount,
+    );
+    final monday = DateTime(2026, 6, 29);
+
+    test('keeps a receipt the Fuel screen added meanwhile', () {
+      final known = [week(monday, [receipt('a', 10)])];
+      final stored = [week(monday, [receipt('a', 10), receipt('b', 20)])];
+      // This screen edited the week (still only knows receipt a).
+      final current = [week(monday, [receipt('a', 10)]).copyWith(netIncome: 1200)];
+      final merged = EarningsStore.mergeExternalReceipts(
+        current: current,
+        known: known,
+        stored: stored,
+      );
+      expect(merged.single.netIncome, 1200);
+      expect([for (final r in merged.single.fuelReceipts) r.id], ['a', 'b']);
+    });
+
+    test('does not resurrect a receipt deleted on this screen', () {
+      final known = [week(monday, [receipt('a', 10)])];
+      final stored = [week(monday, [receipt('a', 10)])];
+      final current = [week(monday, [])];
+      final merged = EarningsStore.mergeExternalReceipts(
+        current: current,
+        known: known,
+        stored: stored,
+      );
+      expect(merged.single.fuelReceipts, isEmpty);
+    });
+
+    test('adds a week the other writer created', () {
+      final merged = EarningsStore.mergeExternalReceipts(
+        current: const [],
+        known: const [],
+        stored: [week(monday, [receipt('c', 30)])],
+      );
+      expect(merged.single.fuelReceipts.single.id, 'c');
+    });
+
+    test('quarantine rotates previous corrupt blob into prev slot', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await EarningsStore.quarantine(prefs, 'corrupt-1');
+      expect(prefs.getString(kEarningsCorruptBackupKey), 'corrupt-1');
+      expect(prefs.getString(kEarningsCorruptBackupPrevKey), isNull);
+
+      await EarningsStore.quarantine(prefs, 'corrupt-2');
+      expect(prefs.getString(kEarningsCorruptBackupKey), 'corrupt-2');
+      expect(prefs.getString(kEarningsCorruptBackupPrevKey), 'corrupt-1');
+
+      // Identical repeat does not clobber the previous slot.
+      await EarningsStore.quarantine(prefs, 'corrupt-2');
+      expect(prefs.getString(kEarningsCorruptBackupKey), 'corrupt-2');
+      expect(prefs.getString(kEarningsCorruptBackupPrevKey), 'corrupt-1');
+    });
+  });
+
+  group('lifetime odometer bookkeeping', () {
+    final week = DateTime(2026, 6, 29);
+
+    test('edits move the odometer by the change, both ways', () {
+      final counted = <String, int>{};
+      expect(lifetimeTripsDelta(counted, week, 100), 100);
+      expect(lifetimeTripsDelta(counted, week, 50), -50);
+      expect(lifetimeTripsDelta(counted, week, 100), 50);
+      // 100 → 50 → 100 nets 100, not the 150 the positive-only rule gave.
+      expect(counted[lifetimeWeekKey(week)], 100);
+    });
+
+    test('re-adding a deleted week is not counted twice', () {
+      final counted = <String, int>{};
+      expect(lifetimeTripsDelta(counted, week, 120), 120);
+      // Week deleted (map kept), then entered again with the same trips.
+      expect(lifetimeTripsDelta(counted, week, 120), 0);
+    });
+
+    test('the map round-trips and keeps only the newest weeks', () {
+      final counted = <String, int>{
+        for (var i = 0; i < kMaxLifetimeCountedWeeks + 5; i++)
+          lifetimeWeekKey(DateTime(2000, 1, 3 + 7 * i)): i,
+      };
+      final decoded = decodeLifetimeCounted(encodeLifetimeCounted(counted));
+      expect(decoded.length, kMaxLifetimeCountedWeeks);
+      expect(decoded.containsKey(lifetimeWeekKey(DateTime(2000, 1, 3))), isFalse);
+      expect(decodeLifetimeCounted('not json'), isEmpty);
+    });
+  });
+
   group('week offset helpers', () {
     final wednesday = DateTime(2026, 7, 1); // a Wednesday
 
@@ -133,6 +240,13 @@ void main() {
       expect(end.difference(start).inDays, 6);
       expect(start, DateTime(2026, 6, 29));
       expect(end, DateTime(2026, 7, 5));
+    });
+
+    test('Monday 00:30 belongs to the new week (midnight rollover)', () {
+      expect(
+        weekStartForOffset(0, now: DateTime(2026, 10, 26, 0, 30)),
+        DateTime(2026, 10, 26),
+      );
     });
 
     test('negative offsets move to previous weeks', () {
@@ -1101,6 +1215,19 @@ void main() {
       expect(w.netProfit, recomputed);
     });
 
+    test('round2 rounds true decimal ties up despite binary error', () {
+      // 24,00 × 4,3125% = 1,035 and 4,35 × 0,9 = 3,915 sit just below the
+      // half in binary; plain roundToDouble lost a grosz on both.
+      expect(round2(24 * SETTLEMENT_FEE_RATE), 1.04);
+      expect(computeFuelAfterDiscount(4.35), 3.92);
+      expect(round2(1.005), 1.01);
+      expect(round2(-1.005), -1.01);
+      for (var grosz = 1; grosz <= 200000; grosz++) {
+        final expected = ((grosz * 9 + 5) ~/ 10) / 100;
+        expect(computeFuelAfterDiscount(grosz / 100), expected, reason: '$grosz');
+      }
+    });
+
     test('round2 helper rounds to whole cents and passes non-finite through', () {
       expect(round2(3.14159), 3.14);
       expect(round2(2.71828), 2.72);
@@ -1614,7 +1741,10 @@ void main() {
 
     test('groups thousands with spaces and keeps the comma decimal', () {
       expect(format('1234'), '1 234');
-      expect(format('1234567'), '1 234 567');
+      expect(format('123456'), '123 456');
+      // Capped at six integer digits, the same 999 999 PLN the validator
+      // accepts, so a seventh digit is refused instead of failing later.
+      expect(format('1234567'), '123 456');
       expect(format('298,90'), '298,90');
       expect(format('298.90'), '298,90');
       expect(format('298,905'), '298,90');

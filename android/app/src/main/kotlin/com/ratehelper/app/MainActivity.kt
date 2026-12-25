@@ -361,7 +361,8 @@ class MainActivity : FlutterActivity() {
             }
         }.getOrNull()
         val versionName = pkgInfo?.versionName ?: ""
-        val buildNumber = pkgInfo?.longVersionCode?.toString() ?: ""
+        // longVersionCode is API 28+; minSdk is 26.
+        val buildNumber = pkgInfo?.let { versionCodeOf(it).toString() } ?: ""
         return mapOf(
             "manufacturer" to (Build.MANUFACTURER ?: ""),
             "model" to (Build.MODEL ?: ""),

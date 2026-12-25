@@ -221,9 +221,10 @@ void main() {
       expect(prefs.getBool(ShadeControls.hidePillPrefsKey), isFalse);
       expect(prefs.getString('appLanguage'), 'pl');
       expect(prefs.getBool('onboardingComplete'), isTrue);
-      expect(prefs.getBool(GithubAccess.promptAnsweredKey), isTrue);
-      expect(prefs.getBool(GithubAccess.autoUpdateKey), isTrue);
-      expect(prefs.getBool(GithubAccess.autoEventsKey), isFalse);
+      // Network consent is never imported: the new phone asks again.
+      expect(prefs.getBool(GithubAccess.promptAnsweredKey), isNull);
+      expect(prefs.getBool(GithubAccess.autoUpdateKey), isNull);
+      expect(prefs.getBool(GithubAccess.autoEventsKey), isNull);
 
       final restoredEarnings = decodeEarnings(
         prefs.getString(kEarningsHistoryKey),

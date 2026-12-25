@@ -534,7 +534,13 @@ Future<void> showCrashLogSheet(BuildContext context) async {
                         minimumSize: const Size(0, kMinTouchTarget),
                       ),
                       onPressed: () async {
-                        await Clipboard.setData(ClipboardData(text: body));
+                        // Goes to WhatsApp: mask URLs, tokens, phone numbers
+                        // and amounts the same way a bug report does.
+                        await Clipboard.setData(
+                          ClipboardData(
+                            text: BugReportSanitizer.sanitizeText(body),
+                          ),
+                        );
                         if (!ctx.mounted) return;
                         ScaffoldMessenger.of(ctx).showSnackBar(
                           SnackBar(
